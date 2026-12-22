@@ -1,0 +1,7 @@
+//! A terminal's screen as the bytes written to it leave it, with no clock, file or real terminal.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod parser;
+pub mod screen;
+pub use screen::Screen;

@@ -1,0 +1,1052 @@
+//! The screen of a terminal, shown with bytes in and rows and cursor out.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use screen::Screen;
+
+fn main() {
+    a_screen_has_its_size_rows_and_cursor();
+    a_row_drops_its_trailing_blanks_and_ends_below_the_last();
+    a_size_of_zero_is_one();
+    each_character_takes_one_cell();
+    a_cut_character_is_put_together();
+    what_is_no_utf8_is_replaced();
+    a_character_goes_where_the_cursor_is();
+    the_last_column_wraps_only_on_the_next_character();
+    the_last_row_scrolls_up();
+    backspace_tab_and_carriage_return_move();
+    line_feed_vertical_tab_and_form_feed_move_down();
+    a_move_cancels_a_wrap();
+    other_controls_do_nothing();
+    the_cursor_moves_by_the_count_and_stays_on_the_screen();
+    e_and_f_move_down_and_up_to_the_first_column();
+    g_backtick_and_d_move_to_a_column_or_row();
+    h_and_f_move_to_a_row_and_column();
+    an_absent_or_zero_parameter_is_one();
+    one_beyond_the_edge_is_the_edge();
+    j_erases_to_the_end_to_the_cursor_and_all();
+    k_erases_the_row();
+    x_erases_cells_from_the_cursor_within_the_row();
+    esc_c_resets();
+    esc_d_and_e_move_down();
+    esc_m_moves_up_and_scrolls_down_on_the_first_row();
+    a_private_csi_does_nothing();
+    a_csi_with_an_intermediate_or_unknown_final_does_nothing();
+    esc_with_an_intermediate_and_one_more_does_nothing();
+    a_string_ends_with_bel_or_esc_backslash();
+    parameters_and_numbers_are_bounded();
+}
+
+fn a_screen_has_its_size_rows_and_cursor() {
+    let mut screen = Screen::new(10, 4);
+    assert!(screen.rows().len() == 4);
+    assert!(screen.rows() == ["".to_string(), "".to_string(), "".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (0, 0));
+    screen.feed(b"ab\r\nc");
+    assert!(screen.row(0) == "ab");
+    assert!(screen.row(1) == "c");
+    assert!(screen.rows() == ["ab".to_string(), "c".to_string(), "".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (1, 1));
+    screen.feed(b"\x1b[3;8H");
+    assert!(screen.cursor() == (7, 2));
+}
+
+fn a_row_drops_its_trailing_blanks_and_ends_below_the_last() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(&[]);
+    screen.feed(b"one\r\ntwo");
+    assert!(screen.row(0) == "one");
+    assert!(screen.row(1) == "two");
+    assert!(screen.row(2) == "");
+    assert!(screen.row(4) == "");
+    assert!(screen.row(99) == "");
+    assert!(screen.rows() == ["one".to_string(), "two".to_string(), "".to_string(), "".to_string()]);
+    screen.feed(b"\rX");
+    assert!(screen.row(1) == "Xwo");
+    let mut spaced = Screen::new(10, 2);
+    spaced.feed(b"a  b");
+    assert!(spaced.row(0) == "a  b");
+}
+
+fn a_size_of_zero_is_one() {
+    let mut no_columns = Screen::new(0, 2);
+    assert!(no_columns.rows().len() == 2);
+    no_columns.feed(b"ab");
+    assert!(no_columns.rows() == ["a".to_string(), "b".to_string()]);
+    no_columns.feed(b"c");
+    assert!(no_columns.rows() == ["b".to_string(), "c".to_string()]);
+    let mut no_rows = Screen::new(3, 0);
+    assert!(no_rows.rows().len() == 1);
+    assert!(no_rows.cursor() == (0, 0));
+    no_rows.feed(b"xy");
+    assert!(no_rows.rows() == ["xy".to_string()]);
+    assert!(no_rows.cursor() == (2, 0));
+}
+
+fn each_character_takes_one_cell() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed("aé€😀".as_bytes());
+    assert!(screen.row(0) == "aé€😀");
+    assert!(screen.cursor() == (4, 0));
+}
+
+fn a_cut_character_is_put_together() {
+    let mut two = Screen::new(10, 4);
+    two.feed(&[0xC3]);
+    assert!(two.row(0) == "");
+    assert!(two.cursor() == (0, 0));
+    two.feed(&[0xA9]);
+    assert!(two.row(0) == "é");
+    assert!(two.cursor() == (1, 0));
+
+    let mut three_after_one = Screen::new(10, 4);
+    three_after_one.feed(&[0xE2]);
+    assert!(three_after_one.row(0) == "");
+    assert!(three_after_one.cursor() == (0, 0));
+    three_after_one.feed(&[0x82, 0xAC]);
+    assert!(three_after_one.row(0) == "€");
+    assert!(three_after_one.cursor() == (1, 0));
+
+    let mut three_after_two = Screen::new(10, 4);
+    three_after_two.feed(&[0xE2, 0x82]);
+    assert!(three_after_two.row(0) == "");
+    assert!(three_after_two.cursor() == (0, 0));
+    three_after_two.feed(&[0xAC]);
+    assert!(three_after_two.row(0) == "€");
+    assert!(three_after_two.cursor() == (1, 0));
+
+    let mut four_after_one = Screen::new(10, 4);
+    four_after_one.feed(&[0xF0]);
+    assert!(four_after_one.row(0) == "");
+    assert!(four_after_one.cursor() == (0, 0));
+    four_after_one.feed(&[0x9F, 0x98, 0x80]);
+    assert!(four_after_one.row(0) == "😀");
+    assert!(four_after_one.cursor() == (1, 0));
+
+    let mut four_after_two = Screen::new(10, 4);
+    four_after_two.feed(&[0xF0, 0x9F]);
+    assert!(four_after_two.row(0) == "");
+    assert!(four_after_two.cursor() == (0, 0));
+    four_after_two.feed(&[0x98, 0x80]);
+    assert!(four_after_two.row(0) == "😀");
+    assert!(four_after_two.cursor() == (1, 0));
+
+    let mut four_after_three = Screen::new(10, 4);
+    four_after_three.feed(&[0xF0, 0x9F, 0x98]);
+    assert!(four_after_three.row(0) == "");
+    assert!(four_after_three.cursor() == (0, 0));
+    four_after_three.feed(&[0x80]);
+    assert!(four_after_three.row(0) == "😀");
+    assert!(four_after_three.cursor() == (1, 0));
+}
+
+fn what_is_no_utf8_is_replaced() {
+    let mut screen = Screen::new(20, 4);
+    screen.feed(&[0x80, b'A']);
+    assert!(screen.row(0) == "\u{fffd}A");
+    screen.feed(b"\r");
+    screen.feed(&[0xC3, b'(']);
+    assert!(screen.row(0) == "\u{fffd}(");
+    screen.feed(b"\r");
+    screen.feed(&[0xE0, 0x80, 0x80, b'B']);
+    assert!(screen.row(0) == "\u{fffd}B");
+    screen.feed(b"\r");
+    screen.feed(&[0xED, 0xA0, 0x80, b'C']);
+    assert!(screen.row(0) == "\u{fffd}C");
+    screen.feed(b"\r");
+    screen.feed(&[0xF4, 0x90, 0x80, 0x80, b'D']);
+    assert!(screen.row(0) == "\u{fffd}D");
+    screen.feed(b"\r");
+    screen.feed(&[0xFF, b'E']);
+    assert!(screen.row(0) == "\u{fffd}E");
+    screen.feed(b"\r");
+    screen.feed(&[0xC0, 0xAF, b'F']);
+    assert!(screen.row(0) == "\u{fffd}F");
+    screen.feed(b"\r");
+    screen.feed(&[0xE2, 0x82, b'G']);
+    assert!(screen.row(0) == "\u{fffd}G");
+    screen.feed(b"\r");
+    screen.feed(&[0xC3, 0xC3, 0xA9]);
+    assert!(screen.row(0) == "\u{fffd}é");
+    screen.feed(b"\r");
+    screen.feed(&[0xE2, 0x82, 0xE2, 0x82, 0xAC]);
+    assert!(screen.row(0) == "\u{fffd}€");
+}
+
+fn a_character_goes_where_the_cursor_is() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"abc");
+    assert!(screen.row(0) == "abc");
+    assert!(screen.cursor() == (3, 0));
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"X");
+    assert!(screen.row(1) == "  X");
+    assert!(screen.cursor() == (3, 1));
+    assert!(screen.rows() == ["abc".to_string(), "  X".to_string(), "".to_string(), "".to_string()]);
+    screen.feed(b"\x1b[1;2H");
+    screen.feed(b"Z");
+    assert!(screen.row(0) == "aZc");
+    assert!(screen.cursor() == (2, 0));
+}
+
+fn the_last_column_wraps_only_on_the_next_character() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"0123456789");
+    assert!(screen.cursor() == (9, 0));
+    assert!(screen.row(0) == "0123456789");
+    assert!(screen.row(1) == "");
+    screen.feed(b"A");
+    assert!(screen.row(0) == "0123456789");
+    assert!(screen.row(1) == "A");
+    assert!(screen.cursor() == (1, 1));
+
+    let mut narrow = Screen::new(1, 2);
+    narrow.feed(b"a");
+    assert!(narrow.cursor() == (0, 0));
+    assert!(narrow.rows() == ["a".to_string(), "".to_string()]);
+    narrow.feed(b"b");
+    assert!(narrow.rows() == ["a".to_string(), "b".to_string()]);
+    assert!(narrow.cursor() == (0, 1));
+    narrow.feed(b"c");
+    assert!(narrow.rows() == ["b".to_string(), "c".to_string()]);
+    assert!(narrow.cursor() == (0, 1));
+}
+
+fn the_last_row_scrolls_up() {
+    let mut screen = Screen::new(4, 2);
+    screen.feed(b"abcd");
+    assert!(screen.cursor() == (3, 0));
+    screen.feed(b"efgh");
+    assert!(screen.rows() == ["abcd".to_string(), "efgh".to_string()]);
+    assert!(screen.cursor() == (3, 1));
+    screen.feed(b"i");
+    assert!(screen.rows() == ["efgh".to_string(), "i".to_string()]);
+    assert!(screen.cursor() == (1, 1));
+
+    let mut tall = Screen::new(3, 3);
+    tall.feed(b"abcd\r\nghi");
+    assert!(tall.rows() == ["abc".to_string(), "d".to_string(), "ghi".to_string()]);
+    tall.feed(b"j");
+    assert!(tall.rows() == ["d".to_string(), "ghi".to_string(), "j".to_string()]);
+    assert!(tall.cursor() == (1, 2));
+}
+
+fn backspace_tab_and_carriage_return_move() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"abc");
+    screen.feed(b"\x08");
+    assert!(screen.cursor() == (2, 0));
+    screen.feed(b"\x08\x08\x08\x08");
+    assert!(screen.cursor() == (0, 0));
+    screen.feed(b"\t");
+    assert!(screen.cursor() == (8, 0));
+    screen.feed(b"\t");
+    assert!(screen.cursor() == (9, 0));
+    screen.feed(b"\r");
+    assert!(screen.cursor() == (0, 0));
+    screen.feed(b"Z");
+    assert!(screen.row(0) == "Zbc");
+
+    let mut tabs = Screen::new(20, 3);
+    tabs.feed(b"\x1b[3G");
+    assert!(tabs.cursor() == (2, 0));
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (8, 0));
+    tabs.feed(b"\x1b[8G");
+    assert!(tabs.cursor() == (7, 0));
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (8, 0));
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (16, 0));
+    tabs.feed(b"\x1b[17G");
+    assert!(tabs.cursor() == (16, 0));
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (19, 0));
+    tabs.feed(b"\x1b[20G");
+    assert!(tabs.cursor() == (19, 0));
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (19, 0));
+    tabs.feed(b"\x1b[2;3H");
+    tabs.feed(b"\t");
+    assert!(tabs.cursor() == (8, 1));
+
+    let mut returns = Screen::new(10, 4);
+    returns.feed(b"\x1b[3;6H");
+    assert!(returns.cursor() == (5, 2));
+    returns.feed(b"\r");
+    assert!(returns.cursor() == (0, 2));
+}
+
+fn line_feed_vertical_tab_and_form_feed_move_down() {
+    for down in [10_u8, 11, 12] {
+        let mut screen = Screen::new(3, 2);
+        screen.feed(b"a");
+        screen.feed(&[down]);
+        assert!(screen.cursor() == (1, 1));
+        assert!(screen.rows()[0] == "a");
+        screen.feed(b"b");
+        assert!(screen.row(1) == " b");
+        screen.feed(&[down]);
+        assert!(screen.rows() == [" b".to_string(), "".to_string()]);
+        assert!(screen.cursor() == (2, 1));
+    }
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"a\nb\x0b");
+    assert!(screen.cursor() == (2, 2));
+    assert!(screen.rows() == ["a".to_string(), " b".to_string(), "".to_string()]);
+}
+
+fn a_move_cancels_a_wrap() {
+    let mut screen = Screen::new(4, 2);
+    screen.feed(b"abcd");
+    screen.feed(b"\n");
+    assert!(screen.cursor() == (3, 1));
+    screen.feed(b"e");
+    assert!(screen.rows() == ["abcd".to_string(), "   e".to_string()]);
+
+    let mut other = Screen::new(4, 2);
+    other.feed(b"abcd");
+    other.feed(b"\x08");
+    other.feed(b"X");
+    assert!(other.rows() == ["abXd".to_string(), "".to_string()]);
+
+    let mut carriage = Screen::new(4, 2);
+    carriage.feed(b"abcd");
+    carriage.feed(b"\r");
+    carriage.feed(b"X");
+    assert!(carriage.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(carriage.cursor() == (1, 0));
+
+    let mut tabbed = Screen::new(4, 2);
+    tabbed.feed(b"abcd");
+    tabbed.feed(b"\t");
+    tabbed.feed(b"X");
+    assert!(tabbed.rows() == ["abcX".to_string(), "".to_string()]);
+    assert!(tabbed.cursor() == (3, 0));
+
+    let mut moved = Screen::new(4, 2);
+    moved.feed(b"abcd");
+    moved.feed(b"\x1b[D");
+    moved.feed(b"X");
+    assert!(moved.rows() == ["abXd".to_string(), "".to_string()]);
+    assert!(moved.cursor() == (3, 0));
+
+    let mut placed = Screen::new(4, 2);
+    placed.feed(b"abcd");
+    placed.feed(b"\x1b[1;1H");
+    placed.feed(b"X");
+    assert!(placed.rows() == ["Xbcd".to_string(), "".to_string()]);
+
+    let mut down = Screen::new(4, 2);
+    down.feed(b"abcd");
+    down.feed(b"\x1bD");
+    down.feed(b"X");
+    assert!(down.rows() == ["abcd".to_string(), "   X".to_string()]);
+    assert!(down.cursor() == (3, 1));
+
+    let mut next = Screen::new(4, 2);
+    next.feed(b"abcd");
+    next.feed(b"\x1bE");
+    next.feed(b"X");
+    assert!(next.rows() == ["abcd".to_string(), "X".to_string()]);
+    assert!(next.cursor() == (1, 1));
+
+    let mut reverse = Screen::new(4, 2);
+    reverse.feed(b"abcd");
+    reverse.feed(b"\x1bM");
+    reverse.feed(b"X");
+    assert!(reverse.rows() == ["   X".to_string(), "abcd".to_string()]);
+    assert!(reverse.cursor() == (3, 0));
+
+    for down in [11_u8, 12] {
+        let mut screen = Screen::new(4, 2);
+        screen.feed(b"abcd");
+        screen.feed(&[down]);
+        screen.feed(b"X");
+        assert!(screen.rows() == ["abcd".to_string(), "   X".to_string()]);
+        assert!(screen.cursor() == (3, 1));
+    }
+
+    let mut up_csi = Screen::new(4, 2);
+    up_csi.feed(b"abcd");
+    up_csi.feed(b"\x1b[A");
+    up_csi.feed(b"X");
+    assert!(up_csi.rows() == ["abcX".to_string(), "".to_string()]);
+    assert!(up_csi.cursor() == (3, 0));
+
+    let mut down_csi = Screen::new(4, 2);
+    down_csi.feed(b"abcd");
+    down_csi.feed(b"\x1b[B");
+    down_csi.feed(b"X");
+    assert!(down_csi.rows() == ["abcd".to_string(), "   X".to_string()]);
+    assert!(down_csi.cursor() == (3, 1));
+
+    let mut right_csi = Screen::new(4, 2);
+    right_csi.feed(b"abcd");
+    right_csi.feed(b"\x1b[C");
+    right_csi.feed(b"X");
+    assert!(right_csi.rows() == ["abcX".to_string(), "".to_string()]);
+    assert!(right_csi.cursor() == (3, 0));
+
+    let mut next_csi = Screen::new(4, 2);
+    next_csi.feed(b"abcd");
+    next_csi.feed(b"\x1b[E");
+    next_csi.feed(b"X");
+    assert!(next_csi.rows() == ["abcd".to_string(), "X".to_string()]);
+    assert!(next_csi.cursor() == (1, 1));
+
+    let mut previous_csi = Screen::new(4, 2);
+    previous_csi.feed(b"abcd");
+    previous_csi.feed(b"\x1b[F");
+    previous_csi.feed(b"X");
+    assert!(previous_csi.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(previous_csi.cursor() == (1, 0));
+
+    let mut column_csi = Screen::new(4, 2);
+    column_csi.feed(b"abcd");
+    column_csi.feed(b"\x1b[G");
+    column_csi.feed(b"X");
+    assert!(column_csi.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(column_csi.cursor() == (1, 0));
+
+    let mut backtick_csi = Screen::new(4, 2);
+    backtick_csi.feed(b"abcd");
+    backtick_csi.feed(b"\x1b[`");
+    backtick_csi.feed(b"X");
+    assert!(backtick_csi.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(backtick_csi.cursor() == (1, 0));
+
+    let mut row_csi = Screen::new(4, 2);
+    row_csi.feed(b"abcd");
+    row_csi.feed(b"\x1b[d");
+    row_csi.feed(b"X");
+    assert!(row_csi.rows() == ["abcX".to_string(), "".to_string()]);
+    assert!(row_csi.cursor() == (3, 0));
+
+    let mut position_csi = Screen::new(4, 2);
+    position_csi.feed(b"abcd");
+    position_csi.feed(b"\x1b[H");
+    position_csi.feed(b"X");
+    assert!(position_csi.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(position_csi.cursor() == (1, 0));
+
+    let mut f_csi = Screen::new(4, 2);
+    f_csi.feed(b"abcd");
+    f_csi.feed(b"\x1b[1;1f");
+    f_csi.feed(b"X");
+    assert!(f_csi.rows() == ["Xbcd".to_string(), "".to_string()]);
+    assert!(f_csi.cursor() == (1, 0));
+}
+
+fn other_controls_do_nothing() {
+    let mut screen = Screen::new(5, 2);
+    screen.feed(b"ab");
+    for control in [0_u8, 1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 127] {
+        screen.feed(&[control]);
+    }
+    assert!(screen.row(0) == "ab");
+    assert!(screen.row(1) == "");
+    assert!(screen.cursor() == (2, 0));
+    for control in [0_u8, 1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 127] {
+        let mut wrapped = Screen::new(5, 2);
+        wrapped.feed(b"abcde");
+        wrapped.feed(&[control]);
+        wrapped.feed(b"X");
+        assert!(wrapped.rows() == ["abcde".to_string(), "X".to_string()]);
+        assert!(wrapped.cursor() == (1, 1));
+    }
+}
+
+fn the_cursor_moves_by_the_count_and_stays_on_the_screen() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[3B");
+    assert!(screen.cursor() == (0, 3));
+    screen.feed(b"\x1b[2A");
+    assert!(screen.cursor() == (0, 1));
+    screen.feed(b"\x1b[5C");
+    assert!(screen.cursor() == (5, 1));
+    screen.feed(b"\x1b[2D");
+    assert!(screen.cursor() == (3, 1));
+    screen.feed(b"\x1b[99A");
+    assert!(screen.cursor() == (3, 0));
+    screen.feed(b"\x1b[99B");
+    assert!(screen.cursor() == (3, 3));
+    screen.feed(b"\x1b[99C");
+    assert!(screen.cursor() == (9, 3));
+    screen.feed(b"\x1b[99D");
+    assert!(screen.cursor() == (0, 3));
+}
+
+fn e_and_f_move_down_and_up_to_the_first_column() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[3C");
+    screen.feed(b"\x1b[2E");
+    assert!(screen.cursor() == (0, 2));
+    screen.feed(b"\x1b[4C");
+    screen.feed(b"\x1b[1F");
+    assert!(screen.cursor() == (0, 1));
+    screen.feed(b"\x1b[99E");
+    assert!(screen.cursor() == (0, 3));
+    screen.feed(b"\x1b[99F");
+    assert!(screen.cursor() == (0, 0));
+}
+
+fn g_backtick_and_d_move_to_a_column_or_row() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[4G");
+    assert!(screen.cursor() == (3, 0));
+    screen.feed(b"\x1b[6`");
+    assert!(screen.cursor() == (5, 0));
+    screen.feed(b"\x1b[3d");
+    assert!(screen.cursor() == (5, 2));
+    screen.feed(b"\x1b[2G");
+    assert!(screen.cursor() == (1, 2));
+    screen.feed(b"\x1b[7`");
+    assert!(screen.cursor() == (6, 2));
+    screen.feed(b"\x1b[4d");
+    assert!(screen.cursor() == (6, 3));
+}
+
+fn h_and_f_move_to_a_row_and_column() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[2;3H");
+    assert!(screen.cursor() == (2, 1));
+    screen.feed(b"\x1b[4;9f");
+    assert!(screen.cursor() == (8, 3));
+    screen.feed(b"\x1b[1;1f");
+    assert!(screen.cursor() == (0, 0));
+}
+
+fn an_absent_or_zero_parameter_is_one() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[2;3H");
+    assert!(screen.cursor() == (2, 1));
+    screen.feed(b"\x1b[A");
+    assert!(screen.cursor() == (2, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0A");
+    assert!(screen.cursor() == (2, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[B");
+    assert!(screen.cursor() == (2, 2));
+    screen.feed(b"\x1b[0B");
+    assert!(screen.cursor() == (2, 3));
+
+    screen.feed(b"\x1b[C");
+    assert!(screen.cursor() == (3, 3));
+    screen.feed(b"\x1b[0C");
+    assert!(screen.cursor() == (4, 3));
+
+    screen.feed(b"\x1b[D");
+    assert!(screen.cursor() == (3, 3));
+    screen.feed(b"\x1b[0D");
+    assert!(screen.cursor() == (2, 3));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[E");
+    assert!(screen.cursor() == (0, 2));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0E");
+    assert!(screen.cursor() == (0, 2));
+
+    screen.feed(b"\x1b[3;3H");
+    screen.feed(b"\x1b[F");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[3;3H");
+    screen.feed(b"\x1b[0F");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[G");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0G");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[`");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0`");
+    assert!(screen.cursor() == (0, 1));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[d");
+    assert!(screen.cursor() == (2, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0d");
+    assert!(screen.cursor() == (2, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[H");
+    assert!(screen.cursor() == (0, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0H");
+    assert!(screen.cursor() == (0, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[f");
+    assert!(screen.cursor() == (0, 0));
+
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[0f");
+    assert!(screen.cursor() == (0, 0));
+
+    screen.feed(b"\x1b[3;4H");
+    screen.feed(b"\x1b[;3H");
+    assert!(screen.cursor() == (2, 0));
+
+    screen.feed(b"\x1b[3;4H");
+    screen.feed(b"\x1b[3H");
+    assert!(screen.cursor() == (0, 2));
+
+    screen.feed(b"\x1b[3;4H");
+    screen.feed(b"\x1b[;4f");
+    assert!(screen.cursor() == (3, 0));
+
+    screen.feed(b"\x1b[3;4H");
+    screen.feed(b"\x1b[3;f");
+    assert!(screen.cursor() == (0, 2));
+}
+
+fn one_beyond_the_edge_is_the_edge() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed(b"\x1b[4;10H");
+    assert!(screen.cursor() == (9, 3));
+    screen.feed(b"\x1b[5;11H");
+    assert!(screen.cursor() == (9, 3));
+    screen.feed(b"\x1b[99;99H");
+    assert!(screen.cursor() == (9, 3));
+    screen.feed(b"\x1b[2;3H");
+    assert!(screen.cursor() == (2, 1));
+    screen.feed(b"\x1b[99G");
+    assert!(screen.cursor() == (9, 1));
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[99d");
+    assert!(screen.cursor() == (2, 3));
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[99`");
+    assert!(screen.cursor() == (9, 1));
+    screen.feed(b"\x1b[2;3H");
+    screen.feed(b"\x1b[99;99f");
+    assert!(screen.cursor() == (9, 3));
+}
+
+fn j_erases_to_the_end_to_the_cursor_and_all() {
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"abcdefghijkl");
+    screen.feed(b"\x1b[2;2H");
+    screen.feed(b"\x1b[J");
+    assert!(screen.rows() == ["abcd".to_string(), "e".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (1, 1));
+
+    let mut zero = Screen::new(4, 3);
+    zero.feed(b"abcdefghijkl");
+    zero.feed(b"\x1b[2;2H");
+    zero.feed(b"\x1b[0J");
+    assert!(zero.rows() == ["abcd".to_string(), "e".to_string(), "".to_string()]);
+    assert!(zero.cursor() == (1, 1));
+
+    let mut one = Screen::new(4, 3);
+    one.feed(b"abcdefghijkl");
+    one.feed(b"\x1b[2;2H");
+    one.feed(b"\x1b[1J");
+    assert!(one.rows() == ["".to_string(), "  gh".to_string(), "ijkl".to_string()]);
+    assert!(one.cursor() == (1, 1));
+
+    let mut two = Screen::new(4, 3);
+    two.feed(b"abcdefghijkl");
+    two.feed(b"\x1b[2;2H");
+    two.feed(b"\x1b[2J");
+    assert!(two.rows() == ["".to_string(), "".to_string(), "".to_string()]);
+    assert!(two.cursor() == (1, 1));
+
+    let mut three = Screen::new(4, 3);
+    three.feed(b"abcdefghijkl");
+    three.feed(b"\x1b[2;2H");
+    three.feed(b"\x1b[3J");
+    assert!(three.rows() == ["".to_string(), "".to_string(), "".to_string()]);
+    assert!(three.cursor() == (1, 1));
+
+    let mut other = Screen::new(4, 3);
+    other.feed(b"abcdefghijkl");
+    other.feed(b"\x1b[2;2H");
+    other.feed(b"\x1b[9J");
+    assert!(other.rows() == ["abcd".to_string(), "efgh".to_string(), "ijkl".to_string()]);
+    assert!(other.cursor() == (1, 1));
+}
+
+fn k_erases_the_row() {
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"abcdefghijkl");
+    screen.feed(b"\x1b[2;2H");
+    screen.feed(b"\x1b[K");
+    assert!(screen.rows() == ["abcd".to_string(), "e".to_string(), "ijkl".to_string()]);
+    assert!(screen.cursor() == (1, 1));
+
+    let mut one = Screen::new(4, 3);
+    one.feed(b"abcdefghijkl");
+    one.feed(b"\x1b[2;2H");
+    one.feed(b"\x1b[1K");
+    assert!(one.rows() == ["abcd".to_string(), "  gh".to_string(), "ijkl".to_string()]);
+    assert!(one.cursor() == (1, 1));
+
+    let mut two = Screen::new(4, 3);
+    two.feed(b"abcdefghijkl");
+    two.feed(b"\x1b[2;2H");
+    two.feed(b"\x1b[2K");
+    assert!(two.rows() == ["abcd".to_string(), "".to_string(), "ijkl".to_string()]);
+    assert!(two.cursor() == (1, 1));
+
+    let mut three = Screen::new(4, 3);
+    three.feed(b"abcdefghijkl");
+    three.feed(b"\x1b[2;2H");
+    three.feed(b"\x1b[3K");
+    assert!(three.rows() == ["abcd".to_string(), "".to_string(), "ijkl".to_string()]);
+    assert!(three.cursor() == (1, 1));
+
+    let mut other = Screen::new(4, 3);
+    other.feed(b"abcdefghijkl");
+    other.feed(b"\x1b[2;2H");
+    other.feed(b"\x1b[0K");
+    assert!(other.rows() == ["abcd".to_string(), "e".to_string(), "ijkl".to_string()]);
+    assert!(other.cursor() == (1, 1));
+    other.feed(b"\x1b[9K");
+    assert!(other.rows() == ["abcd".to_string(), "e".to_string(), "ijkl".to_string()]);
+    assert!(other.cursor() == (1, 1));
+}
+
+fn x_erases_cells_from_the_cursor_within_the_row() {
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"abcdefghijkl");
+    screen.feed(b"\x1b[2;2H");
+    screen.feed(b"\x1b[0X");
+    assert!(screen.row(1) == "efgh");
+    assert!(screen.cursor() == (1, 1));
+    screen.feed(b"\x1b[2X");
+    assert!(screen.rows() == ["abcd".to_string(), "e  h".to_string(), "ijkl".to_string()]);
+    assert!(screen.cursor() == (1, 1));
+
+    let mut clipped = Screen::new(4, 3);
+    clipped.feed(b"abcdefghijkl");
+    clipped.feed(b"\x1b[2;3H");
+    clipped.feed(b"\x1b[9X");
+    assert!(clipped.rows() == ["abcd".to_string(), "ef".to_string(), "ijkl".to_string()]);
+    assert!(clipped.cursor() == (2, 1));
+}
+
+fn esc_c_resets() {
+    let mut screen = Screen::new(4, 2);
+    screen.feed(b"abcd");
+    screen.feed(b"\x1b[2;4H");
+    screen.feed(b"\x1bc");
+    assert!(screen.rows() == ["".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (0, 0));
+    screen.feed(b"ab");
+    screen.feed(b"\x1bc");
+    screen.feed(b"z");
+    assert!(screen.rows() == ["z".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (1, 0));
+
+    let mut wrapped = Screen::new(3, 2);
+    wrapped.feed(b"abc");
+    wrapped.feed(b"\x1bc");
+    wrapped.feed(b"z");
+    assert!(wrapped.rows() == ["z".to_string(), "".to_string()]);
+    assert!(wrapped.cursor() == (1, 0));
+
+    let mut deep = Screen::new(4, 3);
+    deep.feed(b"abcd\r\nefgh\r\nijkl");
+    deep.feed(b"\x1b[2;3H");
+    deep.feed(b"\x1bc");
+    assert!(deep.rows() == ["".to_string(), "".to_string(), "".to_string()]);
+    assert!(deep.cursor() == (0, 0));
+    deep.feed(b"z");
+    assert!(deep.rows() == ["z".to_string(), "".to_string(), "".to_string()]);
+}
+
+fn esc_d_and_e_move_down() {
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"a");
+    screen.feed(b"\x1bD");
+    assert!(screen.cursor() == (1, 1));
+    screen.feed(b"b");
+    assert!(screen.row(1) == " b");
+    screen.feed(b"\x1bE");
+    assert!(screen.cursor() == (0, 2));
+    screen.feed(b"c");
+    assert!(screen.row(2) == "c");
+    screen.feed(b"\x1bD");
+    assert!(screen.rows() == [" b".to_string(), "c".to_string(), "".to_string()]);
+    assert!(screen.cursor() == (1, 2));
+
+    let mut last = Screen::new(3, 2);
+    last.feed(b"ab");
+    last.feed(b"\x1bE");
+    assert!(last.cursor() == (0, 1));
+    last.feed(b"cd");
+    assert!(last.row(1) == "cd");
+    last.feed(b"\x1bE");
+    assert!(last.rows() == ["cd".to_string(), "".to_string()]);
+    assert!(last.cursor() == (0, 1));
+}
+
+fn esc_m_moves_up_and_scrolls_down_on_the_first_row() {
+    let mut screen = Screen::new(4, 3);
+    screen.feed(b"ab\r\ncd");
+    assert!(screen.cursor() == (2, 1));
+    screen.feed(b"\x1bM");
+    assert!(screen.cursor() == (2, 0));
+    screen.feed(b"\x1bM");
+    assert!(screen.rows() == ["".to_string(), "ab".to_string(), "cd".to_string()]);
+    assert!(screen.cursor() == (2, 0));
+
+    let mut full = Screen::new(4, 3);
+    full.feed(b"ab\r\ncd\r\nef");
+    assert!(full.rows() == ["ab".to_string(), "cd".to_string(), "ef".to_string()]);
+    full.feed(b"\x1b[1;2H");
+    full.feed(b"\x1bM");
+    assert!(full.rows() == ["".to_string(), "ab".to_string(), "cd".to_string()]);
+    assert!(full.cursor() == (1, 0));
+}
+
+fn a_private_csi_does_nothing() {
+    let mut screen = Screen::new(5, 2);
+    screen.feed(b"abcd");
+    screen.feed(b"\x1b[1;2H");
+    for prefix in [b'?', b'>', b'=', b'<'] {
+        screen.feed(b"\x1b[");
+        screen.feed(&[prefix]);
+        screen.feed(b"2C");
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.rows() == ["abcd".to_string(), "".to_string()]);
+        screen.feed(b"\x1b[");
+        screen.feed(&[prefix]);
+        screen.feed(b"2X");
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.rows() == ["abcd".to_string(), "".to_string()]);
+        screen.feed(b"\x1b[");
+        screen.feed(&[prefix]);
+        screen.feed(b"2J");
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.rows() == ["abcd".to_string(), "".to_string()]);
+    }
+    screen.feed(b"\x1b[?");
+    assert!(screen.cursor() == (1, 0));
+    screen.feed(b"2A");
+    assert!(screen.cursor() == (1, 0));
+    assert!(screen.rows() == ["abcd".to_string(), "".to_string()]);
+    screen.feed(b"\x1b[1G");
+    screen.feed(b"Z");
+    assert!(screen.row(0) == "Zbcd");
+    assert!(screen.cursor() == (1, 0));
+}
+
+fn a_csi_with_an_intermediate_or_unknown_final_does_nothing() {
+    let mut screen = Screen::new(5, 2);
+    screen.feed(b"abcd");
+    screen.feed(b"\x1b[1;2H");
+    for final_byte in [
+        64_u8, 73, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95, 97,
+        98, 99, 101, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 121, 122, 123, 124, 125, 126,
+    ] {
+        screen.feed(b"\x1b[2");
+        screen.feed(&[final_byte]);
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.row(0) == "abcd");
+        assert!(screen.row(1) == "");
+    }
+    for intermediate in 0x20_u8..0x30_u8 {
+        screen.feed(b"\x1b[2");
+        screen.feed(&[intermediate]);
+        screen.feed(b"X");
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.row(0) == "abcd");
+        screen.feed(b"\x1b[2");
+        screen.feed(&[intermediate]);
+        screen.feed(b"C");
+        assert!(screen.cursor() == (1, 0));
+        assert!(screen.row(0) == "abcd");
+    }
+    screen.feed(b"\x1b[");
+    assert!(screen.cursor() == (1, 0));
+    screen.feed(b"2");
+    screen.feed(b"Z");
+    assert!(screen.cursor() == (1, 0));
+    screen.feed(b"\x1b[1G");
+    assert!(screen.cursor() == (0, 0));
+    screen.feed(b"d");
+    assert!(screen.row(0) == "dbcd");
+    assert!(screen.cursor() == (1, 0));
+}
+
+fn esc_with_an_intermediate_and_one_more_does_nothing() {
+    let mut screen = Screen::new(5, 2);
+    screen.feed(b"abc");
+    screen.feed(b"\x1b(B");
+    screen.feed(b"\x1b#8");
+    screen.feed(b"\x1b7");
+    for intermediate in 0x20_u8..0x30_u8 {
+        screen.feed(b"\x1b");
+        screen.feed(&[intermediate]);
+        screen.feed(b"X");
+        assert!(screen.cursor() == (3, 0));
+        assert!(screen.row(0) == "abc");
+    }
+    screen.feed(b"\x1b");
+    assert!(screen.cursor() == (3, 0));
+    assert!(screen.rows() == ["abc".to_string(), "".to_string()]);
+    screen.feed(b"(C");
+    assert!(screen.cursor() == (3, 0));
+    assert!(screen.rows() == ["abc".to_string(), "".to_string()]);
+    screen.feed(b"d");
+    assert!(screen.row(0) == "abcd");
+    assert!(screen.cursor() == (4, 0));
+}
+
+fn a_string_ends_with_bel_or_esc_backslash() {
+    let mut screen = Screen::new(30, 2);
+    screen.feed(b"ab");
+    screen.feed(b"\x1b]0;title\x07");
+    screen.feed(b"c");
+    assert!(screen.row(0) == "abc");
+
+    screen.feed(b"\x1b]2;ti");
+    assert!(screen.row(0) == "abc");
+    screen.feed(b"tle");
+    screen.feed(b"\x1b");
+    assert!(screen.row(0) == "abc");
+    screen.feed(b"\\");
+    screen.feed(b"d");
+    assert!(screen.row(0) == "abcd");
+
+    screen.feed(b"\x1b]0;x");
+    screen.feed(b"\x07");
+    screen.feed(b"e");
+    assert!(screen.row(0) == "abcde");
+
+    screen.feed(b"\x1bPda");
+    screen.feed(b"ta\x07mo\x1bY");
+    screen.feed(b"re\x1b");
+    screen.feed(b"\\");
+    screen.feed(b"f");
+    assert!(screen.row(0) == "abcdef");
+
+    screen.feed(b"\x1bXda");
+    screen.feed(b"ta\x07mo");
+    screen.feed(b"re\x1b");
+    screen.feed(b"\\");
+    screen.feed(b"g");
+    assert!(screen.row(0) == "abcdefg");
+
+    screen.feed(b"\x1b^da");
+    screen.feed(b"ta\x07mo");
+    screen.feed(b"re\x1b");
+    screen.feed(b"\\");
+    screen.feed(b"h");
+    assert!(screen.row(0) == "abcdefgh");
+
+    screen.feed(b"\x1b_da");
+    screen.feed(b"ta\x07mo");
+    screen.feed(b"re\x1b");
+    screen.feed(b"\\");
+    screen.feed(b"i");
+    assert!(screen.row(0) == "abcdefghi");
+
+    screen.feed(b"\x1b]0;x\x1bYmore\x07");
+    screen.feed(b"j");
+    assert!(screen.row(0) == "abcdefghij");
+}
+
+fn parameters_and_numbers_are_bounded() {
+    let mut moves = Screen::new(10, 4);
+    moves.feed(b"\x1b[99999999999999999999999999999999999999C");
+    assert!(moves.cursor() == (9, 0));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999A");
+    assert!(moves.cursor() == (9, 0));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999B");
+    assert!(moves.cursor() == (9, 3));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999D");
+    assert!(moves.cursor() == (0, 3));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999E");
+    assert!(moves.cursor() == (0, 3));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999F");
+    assert!(moves.cursor() == (0, 0));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999G");
+    assert!(moves.cursor() == (9, 0));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999`");
+    assert!(moves.cursor() == (9, 0));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999d");
+    assert!(moves.cursor() == (9, 3));
+    moves.feed(b"\x1b[99999999999999999999999999999999999999;5H");
+    assert!(moves.cursor() == (4, 3));
+
+    let mut many = String::from("\x1b[3;4;");
+    for _ in 0..100 {
+        many.push_str("1;");
+    }
+    many.push_str("9;9H");
+    let mut crowded = Screen::new(10, 4);
+    crowded.feed(many.as_bytes());
+    assert!(crowded.cursor() == (3, 2));
+
+    let mut erased = Screen::new(4, 2);
+    erased.feed(b"abcdefgh");
+    erased.feed(b"\x1b[1;2H");
+    erased.feed(b"\x1b[123456789012345678901234567890J");
+    assert!(erased.rows() == ["abcd".to_string(), "efgh".to_string()]);
+    assert!(erased.cursor() == (1, 0));
+
+    let mut cells = Screen::new(4, 2);
+    cells.feed(b"abcdefgh");
+    cells.feed(b"\x1b[1;2H");
+    cells.feed(b"\x1b[99999999999999999999999999999999999999X");
+    assert!(cells.rows() == ["a".to_string(), "efgh".to_string()]);
+    assert!(cells.cursor() == (1, 0));
+
+    let mut ignored = Screen::new(5, 2);
+    ignored.feed(b"abcd");
+    ignored.feed(b"\x1b[1;2H");
+    ignored.feed(b"\x1b[?99999999999999999999999999999999999999C");
+    ignored.feed(b"\x1b[>99999999999999999999999999999999999999J");
+    ignored.feed(b"\x1b[=99999999999999999999999999999999999999K");
+    ignored.feed(b"\x1b[<99999999999999999999999999999999999999X");
+    ignored.feed(b"\x1b[99999999999999999999999999999999999999$X");
+    ignored.feed(b"\x1b[99999999999999999999999999999999999999Z");
+    assert!(ignored.cursor() == (1, 0));
+    assert!(ignored.rows() == ["abcd".to_string(), "".to_string()]);
+
+    let mut many_private = String::from("\x1b[?3;4;");
+    for _ in 0..100 {
+        many_private.push_str("1;");
+    }
+    many_private.push_str("9;9H");
+    ignored.feed(many_private.as_bytes());
+    let mut many_intermediate = String::from("\x1b[3;4;");
+    for _ in 0..100 {
+        many_intermediate.push_str("1;");
+    }
+    many_intermediate.push_str("9;9$X");
+    ignored.feed(many_intermediate.as_bytes());
+    let mut many_unknown = String::from("\x1b[3;4;");
+    for _ in 0..100 {
+        many_unknown.push_str("1;");
+    }
+    many_unknown.push_str("9;9Z");
+    ignored.feed(many_unknown.as_bytes());
+    assert!(ignored.cursor() == (1, 0));
+    assert!(ignored.rows() == ["abcd".to_string(), "".to_string()]);
+    ignored.feed(b"\x1b[1;3H");
+    ignored.feed(b"Z");
+    assert!(ignored.rows() == ["abZd".to_string(), "".to_string()]);
+    assert!(ignored.cursor() == (3, 0));
+}

@@ -1,1 +1,51 @@
 # What the units of this repository promise, and the tests that show each promise. See docs/rules.md.
+[REQ_SCREEN_READ]
+title: The screen is its size, read from the top
+text: Screen::new takes columns and rows, each at least 1 (a 0 becomes 1). row gives one row's text without the blanks
+  at its end, and an empty text below the last row. rows gives all rows from the top, each without its trailing blanks.
+  cursor gives the column and the row, both from 0, starting at the top left.
+tests: t_screen::a_screen_has_its_size_rows_and_cursor, t_screen::a_row_drops_its_trailing_blanks_and_ends_below_the_last, t_screen::a_size_of_zero_is_one
+[REQ_SCREEN_UTF8]
+title: Characters are UTF-8 and each takes one cell
+text: A character cut between two feeds is put together. A byte that is no part of a valid character (a lone
+  continuation, a byte that starts nothing, a lead with a bad continuation, an overlong or surrogate form) is one
+  U+FFFD, and the byte after it is read again as the start of the next character. Each character — one, two, three or
+  four bytes — takes one cell.
+tests: t_screen::each_character_takes_one_cell, t_screen::a_cut_character_is_put_together, t_screen::what_is_no_utf8_is_replaced
+[REQ_SCREEN_CELLS]
+title: A character lands at the cursor, wraps, and scrolls
+text: A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in
+  that column, and only the next character wraps to the start of the next row. On the last row a wrap moves every row
+  up one: the top is lost and an empty row comes in below.
+tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up
+[REQ_SCREEN_CONTROLS]
+title: Backspace, tab, return, line feed and the others
+text: Backspace moves one left but not past the first column. Tab moves to the next column that 8 divides, but not past
+  the last. Carriage return moves to the first column. Line feed, vertical tab and form feed move down one, scrolling
+  on the last row. A move after a character in the last column means no wrap is due any more. Other control characters
+  do nothing.
+tests: t_screen::backspace_tab_and_carriage_return_move, t_screen::line_feed_vertical_tab_and_form_feed_move_down, t_screen::a_move_cancels_a_wrap, t_screen::other_controls_do_nothing
+[REQ_SCREEN_CSI_MOVE]
+title: CSI moves the cursor
+text: ESC [ with final A, B, C, D moves up, down, right, left, not off the screen; E and F down and up to the first
+  column; G and ` to a column; d to a row; H and f to a row and a column. A parameter that is absent or 0 counts as 1;
+  columns and rows count from 1; one beyond the edge is the edge.
+tests: t_screen::the_cursor_moves_by_the_count_and_stays_on_the_screen, t_screen::e_and_f_move_down_and_up_to_the_first_column, t_screen::g_backtick_and_d_move_to_a_column_or_row, t_screen::h_and_f_move_to_a_row_and_column, t_screen::an_absent_or_zero_parameter_is_one, t_screen::one_beyond_the_edge_is_the_edge
+[REQ_SCREEN_CSI_ERASE]
+title: CSI erases spans
+text: ESC [ J with 0 or no parameter erases from the cursor to the end of the screen, with 1 from the start to the
+  cursor and with it, and with 2 or 3 the whole screen. K does the same for the cursor's row. X erases that many cells
+  from the cursor on, within the row. The cursor stays where it is.
+tests: t_screen::j_erases_to_the_end_to_the_cursor_and_all, t_screen::k_erases_the_row, t_screen::x_erases_cells_from_the_cursor_within_the_row
+[REQ_SCREEN_ESCAPES]
+title: ESC c, D, E and M
+text: ESC c starts again with an empty screen and the cursor at the top left. ESC D moves down as a line feed does.
+  ESC E moves down too, but to the first column. ESC M moves up, and on the first row it moves every row down by one.
+tests: t_screen::esc_c_resets, t_screen::esc_d_and_e_move_down, t_screen::esc_m_moves_up_and_scrolls_down_on_the_first_row
+[REQ_SCREEN_IGNORED]
+title: Every other sequence is taken whole and does nothing
+text: ESC [ with ?, >, = or < in front of its parameters, with a character from space to / before the final, or with a
+  final that is not above; ESC with a character from space to / and one more; and the strings that ESC ], ESC P, ESC X,
+  ESC ^ and ESC _ start, which end with ESC \ or, for ESC ], with BEL — all do nothing, also when cut between two
+  feeds. A number too large for its type, or more parameters than are kept, neither fails nor grows without a bound.
+tests: t_screen::a_private_csi_does_nothing, t_screen::a_csi_with_an_intermediate_or_unknown_final_does_nothing, t_screen::esc_with_an_intermediate_and_one_more_does_nothing, t_screen::a_string_ends_with_bel_or_esc_backslash, t_screen::parameters_and_numbers_are_bounded

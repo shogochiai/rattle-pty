@@ -1,0 +1,233 @@
+//! The cells of a screen and the cursor, carrying out the parser's actions.
+
+use super::parser::{Action, Parser};
+
+/// The screen of a terminal: its cells, its cursor and the parser of what was written to it.
+pub struct Screen {
+    columns: usize,
+    height: usize,
+    cells: Vec<char>,
+    column: usize,
+    row: usize,
+    wrap: bool,
+    parser: Parser,
+}
+
+impl Screen {
+    /// A screen of this many columns and rows, each at least one, with the cursor at the top left.
+    pub fn new(columns: usize, rows: usize) -> Screen {
+        let columns = columns.max(1);
+        let height = rows.max(1);
+        let count = columns.saturating_mul(height);
+        Screen {
+            columns,
+            height,
+            cells: vec![' '; count],
+            column: 0,
+            row: 0,
+            wrap: false,
+            parser: Parser::new(),
+        }
+    }
+
+    /// Gives these bytes to the screen, in the order that they were written.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let actions = self.parser.feed(bytes);
+        for action in actions.iter() {
+            self.apply(action);
+        }
+    }
+
+    /// One row's text without its trailing blanks, or nothing below the last row.
+    pub fn row(&self, index: usize) -> String {
+        if index >= self.height {
+            return String::new();
+        }
+        let text: String = self
+            .cells
+            .iter()
+            .skip(index.saturating_mul(self.columns))
+            .take(self.columns)
+            .copied()
+            .collect();
+        text.trim_end_matches(' ').to_string()
+    }
+
+    /// Every row from the top, each without its trailing blanks.
+    pub fn rows(&self) -> Vec<String> {
+        (0..self.height).map(|index| self.row(index)).collect()
+    }
+
+    /// The cursor's column and row, both from zero.
+    pub fn cursor(&self) -> (usize, usize) {
+        (self.column, self.row)
+    }
+
+    fn apply(&mut self, action: &Action) {
+        match action {
+            Action::Print(character) => self.print(*character),
+            Action::Backspace => {
+                let column = self.column.saturating_sub(1);
+                self.move_to(column, self.row);
+            }
+            Action::Tab => {
+                let next = (self.column / 8).saturating_add(1).saturating_mul(8);
+                self.move_to(next, self.row);
+            }
+            Action::Return => self.move_to(0, self.row),
+            Action::LineFeed => {
+                let column = self.column;
+                self.line_feed(column);
+            }
+            Action::LineFeedColumn => self.line_feed(0),
+            Action::Reset => {
+                let count = self.columns.saturating_mul(self.height);
+                self.cells = vec![' '; count];
+                self.move_to(0, 0);
+            }
+            Action::MoveUp(count) => {
+                let row = self.row.saturating_sub(*count);
+                self.move_to(self.column, row);
+            }
+            Action::MoveDown(count) => {
+                let row = self.row.saturating_add(*count);
+                self.move_to(self.column, row);
+            }
+            Action::MoveRight(count) => {
+                let column = self.column.saturating_add(*count);
+                self.move_to(column, self.row);
+            }
+            Action::MoveLeft(count) => {
+                let column = self.column.saturating_sub(*count);
+                self.move_to(column, self.row);
+            }
+            Action::NextLine(count) => {
+                let row = self.row.saturating_add(*count);
+                self.move_to(0, row);
+            }
+            Action::PreviousLine(count) => {
+                let row = self.row.saturating_sub(*count);
+                self.move_to(0, row);
+            }
+            Action::ToColumn(column) => {
+                let column = (*column).saturating_sub(1);
+                self.move_to(column, self.row);
+            }
+            Action::ToRow(row) => {
+                let row = (*row).saturating_sub(1);
+                self.move_to(self.column, row);
+            }
+            Action::ToPosition(row, column) => {
+                let row = (*row).saturating_sub(1);
+                let column = (*column).saturating_sub(1);
+                self.move_to(column, row);
+            }
+            Action::EraseScreen(mode) => self.erase_screen(*mode),
+            Action::EraseRow(mode) => self.erase_row(*mode),
+            Action::EraseCells(count) => self.erase_cells(*count),
+            Action::ReverseIndex => {
+                if self.row == 0 {
+                    self.scroll_down();
+                    self.move_to(self.column, 0);
+                } else {
+                    let row = self.row.saturating_sub(1);
+                    self.move_to(self.column, row);
+                }
+            }
+        }
+    }
+
+    fn print(&mut self, character: char) {
+        if self.wrap {
+            self.wrap = false;
+            self.column = 0;
+            if self.row.saturating_add(1) >= self.height {
+                self.scroll_up();
+                self.row = self.height.saturating_sub(1);
+            } else {
+                self.row = self.row.saturating_add(1);
+            }
+        }
+        let index = self.row.saturating_mul(self.columns).saturating_add(self.column);
+        self.cells.iter_mut().enumerate().for_each(|(at, cell)| {
+            if at == index {
+                *cell = character;
+            }
+        });
+        if self.column.saturating_add(1) >= self.columns {
+            self.wrap = true;
+        } else {
+            self.column = self.column.saturating_add(1);
+        }
+    }
+
+    fn move_to(&mut self, column: usize, row: usize) {
+        self.column = column.min(self.columns.saturating_sub(1));
+        self.row = row.min(self.height.saturating_sub(1));
+        self.wrap = false;
+    }
+
+    fn line_feed(&mut self, column: usize) {
+        if self.row.saturating_add(1) >= self.height {
+            self.scroll_up();
+            self.move_to(column, self.height.saturating_sub(1));
+        } else {
+            let row = self.row.saturating_add(1);
+            self.move_to(column, row);
+        }
+    }
+
+    fn scroll_up(&mut self) {
+        let mut next: Vec<char> = self.cells.iter().skip(self.columns).copied().collect();
+        next.extend(vec![' '; self.columns]);
+        self.cells = next;
+    }
+
+    fn scroll_down(&mut self) {
+        let kept = self.columns.saturating_mul(self.height.saturating_sub(1));
+        let mut next: Vec<char> = vec![' '; self.columns];
+        next.extend(self.cells.iter().take(kept).copied());
+        self.cells = next;
+    }
+
+    fn erase(&mut self, from: usize, to: usize) {
+        let count = to.saturating_sub(from);
+        for cell in self.cells.iter_mut().skip(from).take(count) {
+            *cell = ' ';
+        }
+    }
+
+    fn erase_screen(&mut self, mode: usize) {
+        let cursor = self.position();
+        let end = self.cells.len();
+        match mode {
+            0 => self.erase(cursor, end),
+            1 => self.erase(0, cursor.saturating_add(1)),
+            2 | 3 => self.erase(0, end),
+            _ => {}
+        }
+    }
+
+    fn erase_row(&mut self, mode: usize) {
+        let start = self.row.saturating_mul(self.columns);
+        let end = start.saturating_add(self.columns);
+        let cursor = start.saturating_add(self.column);
+        match mode {
+            0 => self.erase(cursor, end),
+            1 => self.erase(start, cursor.saturating_add(1)),
+            2 | 3 => self.erase(start, end),
+            _ => {}
+        }
+    }
+
+    fn erase_cells(&mut self, count: usize) {
+        let start = self.position();
+        let row_end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
+        let end = start.saturating_add(count).min(row_end);
+        self.erase(start, end);
+    }
+
+    fn position(&self) -> usize {
+        self.row.saturating_mul(self.columns).saturating_add(self.column)
+    }
+}
