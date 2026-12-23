@@ -4,7 +4,8 @@
 
 pub mod terminal;
 pub use terminal::{
-    any_running, child_names, environment_has_mark, finish_end, finish_ended, group_is_owned,
-    is_marked_target, number_parts, program_for_terminal, read_answer, session_mark, start_opened,
-    start_result, sweep_continues, sweep_delay_millis, sweep_limit, sweep_targets, Terminal,
+    alone, any_running, child_names, environment_has_mark, finish_end, finish_ended, first_failure,
+    group_signaled_by_close, group_in, group_is_owned, is_marked_target, number_parts, program_for_terminal, read_answer,
+    session_mark, start_opened, sweep_continues, sweep_delay_millis, sweep_limit, sweep_targets,
+    Terminal,
 };

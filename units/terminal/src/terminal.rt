@@ -46,34 +46,15 @@ pub fn program_for_terminal(program: &process::Program, mark: &str) -> process::
     }
 }
 
-/// The program's start, or the error of the first step that failed or of the program's start.
+/// The error `NAME: ANSWER` of the first step whose answer isn't 0, or nothing when all are 0.
 #[inline(never)]
-pub fn start_result(
-    open_error: Option<String>,
-    steps: &[(&str, i32)],
-    started: Result<process::Started, String>,
-) -> Result<process::Started, String> {
-    if let Some(error) = open_error {
-        let mut message = "open /dev/ptmx: ".to_string();
-        message.push_str(error.as_str());
-        return Err(message);
-    }
+pub fn first_failure(steps: &[(&str, i32)]) -> Result<(), String> {
     for (name, answer) in steps.iter() {
         if *answer != 0 {
-            let mut message = name.to_string();
-            message.push_str(": ");
-            message.push_str(answer.to_string().as_str());
-            return Err(message);
+            return Err(format!("{name}: {answer}"));
         }
     }
-    match started {
-        Ok(started) => Ok(started),
-        Err(message) => {
-            let mut text = "start program: ".to_string();
-            text.push_str(message.as_str());
-            Err(text)
-        }
-    }
+    Ok(())
 }
 
 /// The current time in nanoseconds since the start of 1970.
@@ -103,31 +84,31 @@ pub fn start_opened(
 ) -> Result<Terminal, String> {
     let master = match opened {
         Ok(master) => master,
-        Err(error) => {
-            let failed = start_result(Some(error.to_string()), &[], Err(String::new()));
-            return Err(failed.err().unwrap_or_default());
-        }
+        Err(error) => return Err(format!("open /dev/ptmx: {error}")),
     };
     let master_number = master.as_raw_fd();
     let unlocked = linux::unlock_terminal(master_number);
     let (terminal, number_code) = number_parts(linux::terminal_number(master_number));
     let sized = linux::set_size(master_number, columns, rows);
-    let mark = session_mark(std::process::id(), now_nanos());
-    let child = program_for_terminal(program, mark.as_str());
-    let started = process::start_in_terminal(&child, terminal);
     let steps = [
         ("unlock_terminal", unlocked),
         ("terminal_number", number_code),
         ("set_size", sized),
     ];
-    start_result(None, &steps, started).map(|started| Terminal {
-        master,
-        number: started.number,
-        end_fd: started.end,
-        mark,
-        pending: Vec::new(),
-        end: None,
-        cleaned: false,
+    first_failure(&steps).and_then(move |()| {
+        let mark = session_mark(std::process::id(), now_nanos());
+        let child = program_for_terminal(program, mark.as_str());
+        process::start_in_terminal(&child, terminal)
+            .map_err(|message| format!("start program: {message}"))
+            .map(|started| Terminal {
+                master,
+                number: started.number,
+                end_fd: started.end,
+                mark,
+                pending: Vec::new(),
+                end: None,
+                cleaned: false,
+            })
     })
 }
 
@@ -257,10 +238,11 @@ impl Terminal {
     }
 
     fn cleanup(&mut self, most_millis: u64, gentle: bool) {
-        let group_owned = group_is_owned(self.end.is_some());
+        let group = group_signaled_by_close(self.end.is_some(), self.number);
+        let group_owned = group.is_some();
         if gentle {
-            send_to_marked(self.mark.as_str(), 15);
             signal_group(self.number, 15, group_owned);
+            send_alone(self.mark.as_str(), group);
             self.wait_grace(most_millis);
         }
         signal_group(self.number, 9, group_owned);
@@ -315,6 +297,45 @@ pub fn sweep_targets(mut visit: impl FnMut() -> usize) -> usize {
 /// Whether the program's number is still its group's: only until `ended` has said how it ended.
 pub fn group_is_owned(ended: bool) -> bool {
     !ended
+}
+
+/// The group that `close` sends its signals to, or nothing once `ended` has said how the program ended.
+pub fn group_signaled_by_close(ended: bool, number: i32) -> Option<i32> {
+    if group_is_owned(ended) {
+        Some(number)
+    } else {
+        None
+    }
+}
+
+/// The group of a process from its /proc/PID/stat text: the third word after the last `)`, behind the state
+/// and the parent, or nothing when it can't be read.
+pub fn group_in(stat: &str) -> Option<i32> {
+    match stat.rsplit_once(')') {
+        Some((_, rest)) => rest.split_whitespace().nth(2).and_then(|word| word.parse::<i32>().ok()),
+        None => None,
+    }
+}
+
+/// The marked processes that get the signal by themselves: those outside the group that is sent it, or all
+/// of them when no group is sent it, including those whose group can't be read.
+pub fn alone(marked: &[(i32, Option<i32>)], group: Option<i32>) -> Vec<i32> {
+    let mut pids = Vec::new();
+    match group {
+        Some(program_group) => {
+            for (pid, own_group) in marked.iter() {
+                if *own_group != Some(program_group) {
+                    pids.push(*pid);
+                }
+            }
+        }
+        None => {
+            for (pid, _) in marked.iter() {
+                pids.push(*pid);
+            }
+        }
+    }
+    pids
 }
 
 /// Sends a signal to the program's group only while its number is still the program's.
@@ -390,6 +411,25 @@ fn send_to_marked(mark: &str, signal: u32) -> usize {
         let _ = linux::kill(*pid, signal);
     }
     pids.len()
+}
+
+fn group_of(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    group_in(stat.as_str())
+}
+
+fn marked_with_groups(mark: &str) -> Vec<(i32, Option<i32>)> {
+    marked_pids(mark)
+        .into_iter()
+        .map(|pid| (pid, group_of(pid)))
+        .collect()
+}
+
+fn send_alone(mark: &str, group: Option<i32>) {
+    let marked = marked_with_groups(mark);
+    for pid in alone(&marked, group).iter() {
+        let _ = linux::kill(*pid, 15);
+    }
 }
 
 fn program_is_running(end_fd: i32) -> bool {
