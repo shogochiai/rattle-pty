@@ -41,6 +41,10 @@ fn settings_lines_parse_and_skip() {
         "ready First",
         "ready Try \"",
         "ready Tail   ",
+        "dialog Tail dialog   => choose Not now   ",
+        "dialog Key dialog => keys 1\\r   ",
+        "last-word STOP   ",
+        "reminder Go on   ",
     ]);
     let config = match agent::read_settings(&text) {
         Ok(config) => config,
@@ -51,26 +55,42 @@ fn settings_lines_parse_and_skip() {
     };
     assert!(config.program == ["claude".to_string(), "--flag".to_string(), "x".to_string()]);
     assert!(config.turn.ready == ["First".to_string(), "Try \"".to_string(), "Tail".to_string()]);
+    assert!(config.turn.last_word == "STOP");
+    assert!(config.turn.reminder == "Go on");
+    if let Some(dialog) = config.turn.dialogs.get(0) {
+        assert!(dialog.shows == "Tail dialog");
+        assert!(match &dialog.answer {
+            Answer::Choose(label) => label == "Not now",
+            Answer::Keys(_) => false,
+        });
+    }
+    if let Some(dialog) = config.turn.dialogs.get(1) {
+        assert!(dialog.shows == "Key dialog");
+        assert!(match &dialog.answer {
+            Answer::Keys(keys) => keys == "1\r",
+            Answer::Choose(_) => false,
+        });
+    }
 }
 
 fn settings_names_and_values_are_read() {
     let text = lines(&[
-        "program myprog a b",
-        "ready One",
-        "dialog trust this folder => choose Yes, I trust",
-        "dialog Key dialog => keys 1\\r",
-        "dialog Pick one => choose Not now",
-        "last-word STOP",
-        "reminder Go on",
-        "columns 100",
-        "rows 50",
-        "settle 3",
-        "quiet 4",
-        "start-within 5",
-        "answer-within 6",
-        "paste-after 7",
-        "pastes 8",
-        "reminders 9",
+        "program myprog a b   ",
+        "ready One   ",
+        "dialog trust this folder => choose Yes, I trust   ",
+        "dialog Key dialog => keys 1\\r   ",
+        "dialog Pick one => choose Not now   ",
+        "last-word STOP   ",
+        "reminder Go on   ",
+        "columns 100   ",
+        "rows 50   ",
+        "settle 3   ",
+        "quiet 4   ",
+        "start-within 5   ",
+        "answer-within 6   ",
+        "paste-after 7   ",
+        "pastes 8   ",
+        "reminders 9   ",
     ]);
     let config = match agent::read_settings(&text) {
         Ok(config) => config,
@@ -224,6 +244,11 @@ fn settings_errors_name_the_line() {
     assert!(read_error(&lines(&["program p", "ready r", "settle x"])).contains("line 3"));
     assert!(read_error(&lines(&["program p", "ready r", "pastes x"])).contains("line 3"));
     assert!(read_error(&lines(&["# comment", "", "program p", "columns x", "ready r"])).contains("line 4"));
+    assert!(read_error(&lines(&["program p", "ready r", "ready "])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog  => keys x"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog d => choose"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog d => keys"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "last-word "])).contains("line 3"));
 }
 
 fn defaults_are_used_when_absent() {

@@ -100,12 +100,18 @@ fn set_program(config: &mut Config, value: &str) -> Result<(), String> {
 /// Adds a ready text, with its escapes resolved.
 fn set_ready(config: &mut Config, value: &str) -> Result<(), String> {
     let text = unescape(value)?;
+    if text.is_empty() {
+        return Err("the ready text is empty".to_string());
+    }
     config.turn.ready.push(text);
     Ok(())
 }
 
 /// Sets the last word as it is written.
 fn set_last_word(config: &mut Config, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("the last word is empty".to_string());
+    }
     config.turn.last_word = value.to_string();
     Ok(())
 }
@@ -153,7 +159,10 @@ fn add_dialog(config: &mut Config, value: &str) -> Result<(), String> {
         Some(parts) => parts,
         None => return Err("the dialog has no arrow".to_string()),
     };
-    let shows = unescape(shows_text)?;
+    let shows = unescape(shows_text.trim_end())?;
+    if shows.is_empty() {
+        return Err("the dialog's text is empty".to_string());
+    }
     let answer = parse_answer(action)?;
     config.turn.dialogs.push(Dialog { shows, answer });
     Ok(())
@@ -171,6 +180,7 @@ fn parse_answer(action: &str) -> Result<Answer, String> {
                 let chosen = unescape(label)?;
                 Ok(Answer::Choose(chosen))
             }
+            None if action == "choose" => Err("the dialog's label is empty".to_string()),
             None => Err("the dialog's answer is neither keys nor choose".to_string()),
         },
     }

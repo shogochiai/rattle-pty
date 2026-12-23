@@ -297,14 +297,16 @@ text: If the turn isn't over within answer_within after the first paste, the ses
   nonblank rows there is only the sentence. After Done or Failed nothing more is asked for, whatever is told.
 tests: t_turn::answer_timeout_fails_after_the_limit_since_the_first_paste, t_turn::turn_over_at_the_answer_limit_is_done_not_failed, t_turn::ended_fails_at_once_with_its_reason, t_turn::failure_has_the_sentence_first_and_the_last_thirty_nonblank_rows, t_turn::finished_session_asks_for_nothing_more, t_turn::start_fails_when_not_ready_within_the_limit, t_turn::dialog_choice_refuses_and_fails, t_turn::swallowed_prompt_fails_after_the_allowed_repastes_when_quiet, t_turn::usage_choice_fails_with_both_rows_and_writes_nothing_more
 [REQ_AGENT_SETTINGS]
-title: The settings read from a file
+title: The settings read from lines
 text: Settings are read from lines, each a name, a space and the rest of the line without trailing blanks; blank lines and
   lines beginning with # say nothing, and an unreadable line is an error naming its line number. program splits its
   words at blanks; ready adds a text and may appear several times; dialog adds a dialog whose answer is keys or a
   chosen label. last-word, reminder, columns, rows, settle, quiet, start-within, answer-within, paste-after, pastes
   and reminders set their values, and of several such lines the last counts; the times are written in seconds and
   read in milliseconds. In a text or a label \r, \n, \e and \\ are those characters, and any other backslash
-  sequence is an error.
+  sequence is an error. An empty text after ready or dialog is an error, and so is an empty label after choose and
+  an empty last-word, each naming its line; an empty reminder is allowed, and keys with nothing behind it is refused
+  as before.
 tests: t_agent::settings_lines_parse_and_skip, t_agent::settings_names_and_values_are_read, t_agent::settings_escapes_are_resolved, t_agent::settings_last_value_wins, t_agent::settings_errors_name_the_line
 [REQ_AGENT_DEFAULTS]
 title: The settings that are not given

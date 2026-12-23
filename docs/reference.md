@@ -329,9 +329,9 @@ Tests: t_turn::answer_timeout_fails_after_the_limit_since_the_first_paste, t_tur
 
 ### REQ_AGENT_SETTINGS
 
-The settings read from a file
+The settings read from lines
 
-Settings are read from lines, each a name, a space and the rest of the line without trailing blanks; blank lines and lines beginning with # say nothing, and an unreadable line is an error naming its line number. program splits its words at blanks; ready adds a text and may appear several times; dialog adds a dialog whose answer is keys or a chosen label. last-word, reminder, columns, rows, settle, quiet, start-within, answer-within, paste-after, pastes and reminders set their values, and of several such lines the last counts; the times are written in seconds and read in milliseconds. In a text or a label \r, \n, \e and \\ are those characters, and any other backslash sequence is an error.
+Settings are read from lines, each a name, a space and the rest of the line without trailing blanks; blank lines and lines beginning with # say nothing, and an unreadable line is an error naming its line number. program splits its words at blanks; ready adds a text and may appear several times; dialog adds a dialog whose answer is keys or a chosen label. last-word, reminder, columns, rows, settle, quiet, start-within, answer-within, paste-after, pastes and reminders set their values, and of several such lines the last counts; the times are written in seconds and read in milliseconds. In a text or a label \r, \n, \e and \\ are those characters, and any other backslash sequence is an error. An empty text after ready or dialog is an error, and so is an empty label after choose and an empty last-word, each naming its line; an empty reminder is allowed, and keys with nothing behind it is refused as before.
 
 Tests: t_agent::settings_lines_parse_and_skip, t_agent::settings_names_and_values_are_read, t_agent::settings_escapes_are_resolved, t_agent::settings_last_value_wins, t_agent::settings_errors_name_the_line
 
