@@ -322,6 +322,97 @@ pub fn group_in(stat: &str) -> Option<i32> {
     }
 }
 
+/// Whether the text of /proc/PID/stat says that the process has memory: the 21st word behind the last
+/// `)`, its size in bytes, is a whole number above 0.
+pub fn has_memory(stat: &str) -> bool {
+    match stat.rsplit_once(')') {
+        Some((_, rest)) => match rest.split_whitespace().nth(20) {
+            Some(word) => match word.parse::<u64>() {
+                Ok(size) => size > 0,
+                Err(_) => false,
+            },
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// How many times at most `with_mark` looks at a process whose environment is empty while it runs.
+pub fn exec_looks() -> usize {
+    20
+}
+
+/// What one look at a process says: 1 when it is a marked target, 2 when it runs with an empty
+/// environment and may be in the middle of `exec`, and 0 otherwise.
+fn look_outcome(environ: &Option<Vec<u8>>, running: bool, mark: &str) -> u8 {
+    match environ {
+        Some(bytes) => {
+            if is_marked_target(bytes.as_slice(), running, mark) {
+                1
+            } else if running && bytes.is_empty() {
+                2
+            } else {
+                0
+            }
+        }
+        None => 0,
+    }
+}
+
+/// Looks at each pending process once and gives the marked targets found and those to look at again.
+fn look_at_pending(
+    pending: &[i32],
+    mark: &str,
+    look: &mut impl FnMut(i32) -> (Option<Vec<u8>>, bool),
+) -> (Vec<i32>, Vec<i32>) {
+    let mut found: Vec<i32> = Vec::new();
+    let mut retry: Vec<i32> = Vec::new();
+    for pid in pending.iter().copied() {
+        let (environ, running) = look(pid);
+        match look_outcome(&environ, running, mark) {
+            1 => found.push(pid),
+            2 => retry.push(pid),
+            _ => {}
+        }
+    }
+    (found, retry)
+}
+
+/// Whether `with_mark` looks again: while some process waits for another look and fewer than
+/// `exec_looks` looks have been done.
+fn exec_continues(pending: &[i32], looks: usize) -> bool {
+    !pending.is_empty() && looks < exec_looks()
+}
+
+/// The processes of `pids` that have the mark and run. A process that runs with an empty environment may
+/// be in the middle of `exec`, so it is looked at again after `nap`, at most `exec_looks` times.
+pub fn with_mark(
+    pids: Vec<i32>,
+    mark: &str,
+    mut look: impl FnMut(i32) -> (Option<Vec<u8>>, bool),
+    mut nap: impl FnMut(),
+) -> Vec<i32> {
+    let mut found: Vec<i32> = Vec::new();
+    let mut pending = pids;
+    let mut looks = 0usize;
+    loop {
+        let (round_found, retry) = look_at_pending(&pending, mark, &mut look);
+        found.extend(round_found);
+        pending = retry;
+        looks = looks.saturating_add(1);
+        if !exec_continues(&pending, looks) {
+            break;
+        }
+        nap();
+    }
+    found
+}
+
+/// Waits one millisecond between looks for marked processes.
+pub fn nap_millisecond() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
+
 /// The marked processes that get the signal by themselves: those outside the group that is sent it, or all
 /// of them when no group is sent it, including those whose group can't be read.
 pub fn alone(marked: &[(i32, Option<i32>)], group: Option<i32>) -> Vec<i32> {
@@ -389,13 +480,13 @@ pub fn any_running(program: bool, marked: bool) -> bool {
     program || marked
 }
 
-fn environ_of(pid: i32) -> Vec<u8> {
-    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or(Vec::new())
+fn environ_of(pid: i32) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ")).ok()
 }
 
 fn is_running(pid: i32) -> bool {
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or(Vec::new());
-    !cmdline.is_empty()
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    has_memory(stat.as_str())
 }
 
 fn marked_pids(mark: &str) -> Vec<i32> {
@@ -404,10 +495,15 @@ fn marked_pids(mark: &str) -> Vec<i32> {
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().to_string())
             .filter_map(|name| name.parse::<i32>().ok())
-            .filter(|pid| is_marked_target(&environ_of(*pid), is_running(*pid), mark))
             .collect::<Vec<i32>>()
     });
-    all.unwrap_or(Vec::new())
+    let pids = all.unwrap_or(Vec::new());
+    with_mark(
+        pids,
+        mark,
+        |pid| (environ_of(pid), is_running(pid)),
+        nap_millisecond,
+    )
 }
 
 fn send_to_marked(mark: &str, signal: u32) -> usize {

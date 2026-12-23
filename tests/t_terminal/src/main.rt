@@ -51,6 +51,8 @@ fn main() {
     the_search_repeats_while_it_finds_a_target();
     the_environment_mark_is_a_whole_entry();
     any_target_must_be_marked_and_running();
+    a_process_with_memory_runs();
+    the_search_waits_for_an_exec();
 }
 
 fn own_names_with(extra: &[&str]) -> Vec<String> {
@@ -198,10 +200,8 @@ fn wait_ended(term: &mut Terminal) -> linux::End {
 }
 
 fn process_gone(pid: i32) -> bool {
-    match std::fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(bytes) => bytes.is_empty(),
-        Err(_) => true,
-    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    !terminal::has_memory(stat.as_str())
 }
 
 fn wait_gone(pid: i32) {
@@ -785,7 +785,7 @@ fn write_fails_when_nobody_has_the_terminal_open() {
 }
 
 fn write_fails_when_the_program_closes_mid_write() {
-    with_shell("stty raw -echo; printf ready; head -c 10 >/dev/null", |mut term| {
+    with_shell("stty raw -echo; printf ready; sleep 0.3", |mut term| {
         read_until(&mut term, b"ready");
         let sent = vec![b'w'; 1_048_576];
         match term.write(&sent, 60_000) {
@@ -1365,4 +1365,78 @@ fn any_target_must_be_marked_and_running() {
     assert!(terminal::any_running(true, false));
     assert!(terminal::any_running(false, true));
     assert!(!terminal::any_running(false, false));
+}
+
+fn a_process_with_memory_runs() {
+    let live = "1234 (my )prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 2453504";
+    assert!(terminal::has_memory(live));
+    let ended = "1234 (my )prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 0";
+    assert!(!terminal::has_memory(ended));
+    let kernel = "2 (kthreadd) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 0";
+    assert!(!terminal::has_memory(kernel));
+    let cut = "1234 (my )prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19";
+    assert!(!terminal::has_memory(cut));
+    let no_number = "1234 (my )prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 many";
+    assert!(!terminal::has_memory(no_number));
+    assert!(!terminal::has_memory(""));
+    assert!(!terminal::has_memory("1234 no close 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 2453504"));
+    match std::fs::read_to_string("/proc/self/stat") {
+        Ok(text) => assert!(terminal::has_memory(text.as_str())),
+        Err(_) => assert!(false),
+    }
+}
+
+fn the_search_waits_for_an_exec() {
+    let c1 = std::cell::Cell::new(0usize);
+    let c2 = std::cell::Cell::new(0usize);
+    let c3 = std::cell::Cell::new(0usize);
+    let c4 = std::cell::Cell::new(0usize);
+    let c5 = std::cell::Cell::new(0usize);
+    let c6 = std::cell::Cell::new(0usize);
+    let naps = std::cell::Cell::new(0usize);
+    let mut look = |pid| match pid {
+            1 => {
+                c1.set(c1.get().saturating_add(1));
+                (Some(b"RATTLE_PTY_SESSION=m\0".to_vec()), true)
+            }
+            2 => {
+                let count = c2.get().saturating_add(1);
+                c2.set(count);
+                if count <= 2 {
+                    (Some(Vec::new()), true)
+                } else {
+                    (Some(b"RATTLE_PTY_SESSION=m\0".to_vec()), true)
+                }
+            }
+            3 => {
+                c3.set(c3.get().saturating_add(1));
+                (Some(Vec::new()), true)
+            }
+            4 => {
+                c4.set(c4.get().saturating_add(1));
+                (None, true)
+            }
+            5 => {
+                c5.set(c5.get().saturating_add(1));
+                (Some(b"RATTLE_PTY_SESSION=m\0".to_vec()), false)
+            }
+            _ => {
+                c6.set(c6.get().saturating_add(1));
+                (Some(b"RATTLE_PTY_SESSION=n\0".to_vec()), true)
+            }
+        };
+    let mut nap = || {
+        naps.set(naps.get().saturating_add(1));
+        terminal::nap_millisecond();
+    };
+    let found = terminal::with_mark(vec![1, 2, 3, 4, 5, 6], "m", &mut look, &mut nap);
+    assert!(found == vec![1, 2]);
+    assert!(c1.get() == 1);
+    assert!(c2.get() == 3);
+    assert!(c3.get() == 20);
+    assert!(c4.get() == 1);
+    assert!(c5.get() == 1);
+    assert!(c6.get() == 1);
+    assert!(naps.get() == 19);
+    assert!(terminal::with_mark(Vec::new(), "m", &mut look, &mut nap).is_empty());
 }
