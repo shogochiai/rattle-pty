@@ -29,6 +29,7 @@ fn main() {
     swallowed_prompt_fails_after_the_allowed_repastes_when_quiet();
     most_pastes_zero_fails_without_another_paste();
     swallowed_prompt_failure_waits_while_the_screen_moves();
+    prompt_taken_after_a_repaste_is_never_pasted_again();
     answer_needs_more_of_the_last_word_than_at_the_prompt_enter();
     answer_needs_settle_without_a_break();
     answer_does_not_end_while_the_program_is_working();
@@ -41,9 +42,11 @@ fn main() {
     reminders_stop_at_the_limit_and_then_done();
     no_reminder_is_sent_when_none_are_allowed();
     reminder_is_not_pasted_while_a_dialog_is_up();
+    swallowed_prompt_stays_quiet_without_a_reminder();
     usage_choice_fails_with_both_rows_and_writes_nothing_more();
     usage_choice_is_ignored_while_the_program_is_working();
     answer_timeout_fails_after_the_limit_since_the_first_paste();
+    answer_timeout_counts_from_the_first_paste_after_a_repaste();
     turn_over_at_the_answer_limit_is_done_not_failed();
     ended_fails_at_once_with_its_reason();
     failure_has_the_sentence_first_and_the_last_thirty_nonblank_rows();
@@ -1136,4 +1139,98 @@ fn finished_session_asks_for_nothing_more() {
     assert!(changed(&mut failed, &alive, 300).is_none());
     assert!(ended(&mut failed, &alive, 350, "exit").is_none());
     assert!(tick(&mut failed, &alive, 2000).is_none());
+}
+
+fn swallowed_prompt_stays_quiet_without_a_reminder() {
+    let mut settings = base_settings();
+    settings.quiet = 1000;
+    settings.paste_after = 3000;
+    settings.most_pastes = 2;
+    let mut turn = Turn::new(settings, "p", 0);
+    let ready = show(&["ready"]);
+    assert!(tick(&mut turn, &ready, 0).is_none());
+    quiet_until(&mut turn, &ready, 0, 750);
+    assert!(tick(&mut turn, &ready, 999).is_none());
+    assert!(write(tick(&mut turn, &ready, 1000), b"p"));
+    assert!(tick(&mut turn, &ready, 1250).is_none());
+    assert!(tick(&mut turn, &ready, 1500).is_none());
+    assert!(tick(&mut turn, &ready, 1750).is_none());
+    assert!(tick(&mut turn, &ready, 1999).is_none());
+    assert!(write(tick(&mut turn, &ready, 2000), b"\r"));
+    assert!(tick(&mut turn, &ready, 2250).is_none());
+    assert!(tick(&mut turn, &ready, 2500).is_none());
+    assert!(tick(&mut turn, &ready, 2750).is_none());
+    assert!(tick(&mut turn, &ready, 2999).is_none());
+    assert!(tick(&mut turn, &ready, 3000).is_none());
+    assert!(tick(&mut turn, &ready, 3250).is_none());
+    assert!(tick(&mut turn, &ready, 3500).is_none());
+    assert!(tick(&mut turn, &ready, 3750).is_none());
+    assert!(tick(&mut turn, &ready, 3999).is_none());
+    assert!(write(tick(&mut turn, &ready, 4000), b"p"));
+}
+
+fn prompt_taken_after_a_repaste_is_never_pasted_again() {
+    let mut settings = base_settings();
+    settings.paste_after = 1000;
+    settings.quiet = 500;
+    settings.most_pastes = 1;
+    let mut turn = Turn::new(settings, "p", 0);
+    let ready = show(&["ready"]);
+    let working = show(&["ready", "esc to interrupt"]);
+    assert!(tick(&mut turn, &ready, 0).is_none());
+    quiet_until(&mut turn, &ready, 0, 750);
+    assert!(tick(&mut turn, &ready, 999).is_none());
+    assert!(write(tick(&mut turn, &ready, 1000), b"p"));
+    assert!(tick(&mut turn, &ready, 1250).is_none());
+    assert!(tick(&mut turn, &ready, 1500).is_none());
+    assert!(tick(&mut turn, &ready, 1750).is_none());
+    assert!(tick(&mut turn, &ready, 1999).is_none());
+    assert!(write(tick(&mut turn, &ready, 2000), b"\r"));
+    assert!(write(tick(&mut turn, &ready, 2250), b"p"));
+    assert!(tick(&mut turn, &ready, 2500).is_none());
+    assert!(tick(&mut turn, &ready, 2750).is_none());
+    assert!(tick(&mut turn, &ready, 3000).is_none());
+    assert!(tick(&mut turn, &ready, 3249).is_none());
+    assert!(write(tick(&mut turn, &ready, 3250), b"\r"));
+    assert!(tick(&mut turn, &working, 3500).is_none());
+    assert!(tick(&mut turn, &ready, 3750).is_none());
+    assert!(tick(&mut turn, &ready, 3999).is_none());
+    assert!(tick(&mut turn, &ready, 4000).is_none());
+    assert!(tick(&mut turn, &ready, 4249).is_none());
+    assert!(write(tick(&mut turn, &ready, 4250), b"again"));
+    assert!(tick(&mut turn, &ready, 5249).is_none());
+    assert!(write(tick(&mut turn, &ready, 5250), b"\r"));
+}
+
+fn answer_timeout_counts_from_the_first_paste_after_a_repaste() {
+    let mut settings = base_settings();
+    settings.answer_within = 3000;
+    settings.paste_after = 1000;
+    settings.most_pastes = 1;
+    settings.quiet = 20000;
+    let mut turn = Turn::new(settings, "p", 0);
+    let ready = long_show(&["ready"]);
+    assert!(tick(&mut turn, &ready, 0).is_none());
+    quiet_until(&mut turn, &ready, 0, 750);
+    assert!(tick(&mut turn, &ready, 999).is_none());
+    assert!(write(tick(&mut turn, &ready, 1000), b"p"));
+    assert!(tick(&mut turn, &ready, 1250).is_none());
+    assert!(tick(&mut turn, &ready, 1500).is_none());
+    assert!(tick(&mut turn, &ready, 1750).is_none());
+    assert!(tick(&mut turn, &ready, 1999).is_none());
+    assert!(write(tick(&mut turn, &ready, 2000), b"\r"));
+    assert!(write(tick(&mut turn, &ready, 2250), b"p"));
+    assert!(tick(&mut turn, &ready, 2500).is_none());
+    assert!(tick(&mut turn, &ready, 2750).is_none());
+    assert!(tick(&mut turn, &ready, 3000).is_none());
+    assert!(tick(&mut turn, &ready, 3249).is_none());
+    assert!(write(tick(&mut turn, &ready, 3250), b"\r"));
+    assert!(tick(&mut turn, &ready, 3500).is_none());
+    assert!(tick(&mut turn, &ready, 3750).is_none());
+    assert!(tick(&mut turn, &ready, 3999).is_none());
+    let message = failure(tick(&mut turn, &ready, 4000));
+    assert!(message == failure_message(
+        "the answer did not come within 3000 ms after the first paste",
+        &ready
+    ));
 }

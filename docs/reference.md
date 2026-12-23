@@ -293,7 +293,7 @@ A swallowed prompt is pasted again
 
 The prompt is taken once the program was seen at work, or Changed came, after the first paste; work or Changed before the first paste does not take it. Until it is taken, rules::has_to_paste_again says when it is pasted again, with its own Enter 1000 ms later, but never while a dialog is up. Once it is taken it is never pasted again. If it was pasted most_pastes times more and still isn't taken, the session fails when the program has been quiet for quiet ms, with the count pasted and the quiet time in the sentence; a moving screen keeps the program from being quiet and restarts that time. A most_pastes of zero fails after the first paste without another paste.
 
-Tests: t_turn::prompt_taken_when_working_so_never_pasted_again, t_turn::prompt_taken_when_changed_comes, t_turn::work_before_the_first_paste_does_not_take_the_prompt, t_turn::changed_before_the_first_paste_does_not_take_the_prompt, t_turn::swallowed_prompt_is_pasted_again_with_its_own_enter, t_turn::dialog_prevents_the_second_paste_until_it_is_answered, t_turn::swallowed_prompt_fails_after_the_allowed_repastes_when_quiet, t_turn::most_pastes_zero_fails_without_another_paste, t_turn::swallowed_prompt_failure_waits_while_the_screen_moves
+Tests: t_turn::prompt_taken_when_working_so_never_pasted_again, t_turn::prompt_taken_when_changed_comes, t_turn::work_before_the_first_paste_does_not_take_the_prompt, t_turn::changed_before_the_first_paste_does_not_take_the_prompt, t_turn::swallowed_prompt_is_pasted_again_with_its_own_enter, t_turn::dialog_prevents_the_second_paste_until_it_is_answered, t_turn::swallowed_prompt_fails_after_the_allowed_repastes_when_quiet, t_turn::most_pastes_zero_fails_without_another_paste, t_turn::swallowed_prompt_failure_waits_while_the_screen_moves, t_turn::prompt_taken_after_a_repaste_is_never_pasted_again
 
 ### REQ_TURN_ANSWER
 
@@ -309,7 +309,7 @@ Reminders and quiet
 
 A program is quiet when it isn't at work, no Changed comes, and its screen doesn't move, which rules::has_moved says of the rows at this Tick and at the one before; work, Changed and a moved screen each keep it from being quiet and start the quiet time anew. The quiet time starts anew with each Enter that sends a prompt or a reminder. A program that has taken the prompt and has been quiet for quiet ms gets the text reminder, pasted as the prompt was and marked when screen.is_paste_marked(), with its own Enter 1000 ms later as a write of its own. There are at most most_reminders reminders, and none while a dialog is up. When the program has been quiet for quiet ms again after the Enter of the last reminder, or when most_reminders is zero, tell gives Done as well.
 
-Tests: t_turn::reminder_is_pasted_after_quiet_and_gets_its_enter, t_turn::reminder_paste_is_marked_when_the_screen_asks, t_turn::quiet_pauses_while_the_program_is_working, t_turn::quiet_resets_when_the_screen_moves, t_turn::quiet_pauses_for_changed, t_turn::reminders_stop_at_the_limit_and_then_done, t_turn::no_reminder_is_sent_when_none_are_allowed, t_turn::reminder_is_not_pasted_while_a_dialog_is_up
+Tests: t_turn::reminder_is_pasted_after_quiet_and_gets_its_enter, t_turn::reminder_paste_is_marked_when_the_screen_asks, t_turn::quiet_pauses_while_the_program_is_working, t_turn::quiet_resets_when_the_screen_moves, t_turn::quiet_pauses_for_changed, t_turn::reminders_stop_at_the_limit_and_then_done, t_turn::no_reminder_is_sent_when_none_are_allowed, t_turn::reminder_is_not_pasted_while_a_dialog_is_up, t_turn::swallowed_prompt_stays_quiet_without_a_reminder
 
 ### REQ_TURN_USAGE
 
@@ -325,7 +325,7 @@ Limits, ending and what a failure says
 
 If the turn isn't over within answer_within after the first paste, the session fails; at the limit a turn that is over gives Done instead. If the program ends before the turn is over, the session fails at once with what Ended says. Every failure says in one sentence what was waited for and how long, or what happened, and then has the last 30 rows of the screen that aren't blank, from rules::last_rows, with the sentence first before its rows; with no nonblank rows there is only the sentence. After Done or Failed nothing more is asked for, whatever is told.
 
-Tests: t_turn::answer_timeout_fails_after_the_limit_since_the_first_paste, t_turn::turn_over_at_the_answer_limit_is_done_not_failed, t_turn::ended_fails_at_once_with_its_reason, t_turn::failure_has_the_sentence_first_and_the_last_thirty_nonblank_rows, t_turn::finished_session_asks_for_nothing_more, t_turn::start_fails_when_not_ready_within_the_limit, t_turn::dialog_choice_refuses_and_fails, t_turn::swallowed_prompt_fails_after_the_allowed_repastes_when_quiet, t_turn::usage_choice_fails_with_both_rows_and_writes_nothing_more
+Tests: t_turn::answer_timeout_fails_after_the_limit_since_the_first_paste, t_turn::answer_timeout_counts_from_the_first_paste_after_a_repaste, t_turn::turn_over_at_the_answer_limit_is_done_not_failed, t_turn::ended_fails_at_once_with_its_reason, t_turn::failure_has_the_sentence_first_and_the_last_thirty_nonblank_rows, t_turn::finished_session_asks_for_nothing_more, t_turn::start_fails_when_not_ready_within_the_limit, t_turn::dialog_choice_refuses_and_fails, t_turn::swallowed_prompt_fails_after_the_allowed_repastes_when_quiet, t_turn::usage_choice_fails_with_both_rows_and_writes_nothing_more
 
 ### REQ_AGENT_SETTINGS
 
