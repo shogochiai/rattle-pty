@@ -401,9 +401,9 @@ Tests: t_terminal::close_kills_the_program_group_and_waits, t_terminal::close_ki
 
 The session loop reads, answers and ticks
 
-The loop removes an earlier ANSWER.part, builds the program from the settings with rules::child_names of this process's names, the folder and no fence, and starts it with Terminal::start. It reads what the program writes for at most 250 ms at a time into the Screen, writes screen.answers() back at once, ticks the turn every 250 ms by the clock also while the program writes without a break, and writes what the turn asks with a 600 second limit without progress. When the program has ended it reads what is still to come until nothing came for 250 ms or nothing more will come, then tells the turn Ended with the exit code or the signal.
+An earlier ANSWER.part is removed, the program is built from the settings with rules::child_names of this process's names, the folder and no fence, and it is started in a terminal. The loop reads what the program writes for at most 250 ms at a time into the Screen, writes screen.answers() back at once, ticks the turn every 250 ms by the clock also while the program writes without a break, and writes what the turn asks with a 600 second limit without progress. Host has pause, and while read says that nothing more will come each round pauses 250 ms through it in place of reading; the end of the program, the look at the folder and the tick still come as before. When the program has ended it reads what is still to come until nothing came for 250 ms or nothing more will come, but at most 10 seconds by the clock, feeding what came until then, and then tells the turn Ended with the exit code or the signal.
 
-Tests: t_agent::loop_reads_answers_ticks_and_writes_with_limits, t_agent::loop_ticks_while_program_writes_without_a_break, t_agent::loop_ended_drains_and_tells_code_or_signal, t_agent::ended_result_fallback_names_the_reason, t_agent::program_for_uses_child_names_folder_and_no_fence, t_agent::serve_reports_errors_and_keeps_answer, t_agent::real_agent_script_answer_file_is_used_and_terminal_is_closed
+Tests: t_agent::loop_reads_answers_ticks_and_writes_with_limits, t_agent::loop_ticks_while_program_writes_without_a_break, t_agent::loop_ended_drains_and_tells_code_or_signal, t_agent::loop_pauses_when_nothing_more_will_come, t_agent::loop_ended_drain_stops_after_ten_seconds, t_agent::ended_result_fallback_names_the_reason, t_agent::program_for_uses_child_names_folder_and_no_fence, t_agent::serve_reports_errors_and_keeps_answer, t_agent::real_agent_script_answer_file_is_used_and_terminal_is_closed, t_agent::real_agent_script_ending_with_3_fails_and_keeps_answer
 
 ### REQ_AGENT_CHANGES
 
@@ -417,17 +417,17 @@ Tests: t_agent::newest_time_takes_the_newest_file_and_skips_folders_links_and_de
 
 The answer file or the last screen
 
-When the turn is done the terminal is closed first, waiting at most 10 seconds for the program to end after signal 15. Then ANSWER.part becomes ANSWER and nothing is printed if it is there and has more than blanks in it. Otherwise the rows of the last screen are printed without blank rows at the start and the end, one on each line.
+When the turn is done the terminal is closed first, waiting at most 10 seconds for the program to end after signal 15. Then ANSWER.part becomes ANSWER and nothing is printed if it is there and has more than blanks in it. If ANSWER.part can't be renamed to ANSWER, the session fails with an error naming both files and the reason, after the terminal was closed, and ANSWER.part stays where it was. Otherwise the rows of the last screen are printed without blank rows at the start and the end, one on each line.
 
-Tests: t_agent::done_moves_nonblank_part_and_closes_first, t_agent::done_prints_trimmed_screen_when_part_is_blank_or_missing
+Tests: t_agent::done_moves_nonblank_part_and_closes_first, t_agent::done_prints_trimmed_screen_when_part_is_blank_or_missing, t_agent::done_rename_failure_names_files_and_closes_first
 
 ### REQ_AGENT_FAILURE
 
 Failures close and keep the answer
 
-When a session fails the terminal is closed waiting at most 10 seconds after signal 15, the error is returned, and ANSWER is left as it was even when ANSWER.part has more than blanks. This is the same for a turn failure, a write that is given up, an end that fails to be read, settings that can't be read, a program that can't be started, a bad question and a number of arguments that isn't four; an earlier ANSWER.part is removed before the program starts.
+When a session fails the terminal is closed waiting at most 10 seconds after signal 15, the error is returned, and ANSWER is left as it was even when ANSWER.part has more than blanks. This is the same for a turn failure, a write that is given up, an end that fails to be read, settings that can't be read, a program that can't be started, a bad question and a number of arguments that isn't four; an earlier ANSWER.part is removed before the program starts. When ANSWER.part can't be renamed to ANSWER, the terminal is closed first, the error names both files and the reason, ANSWER is left as it was, and ANSWER.part is still there.
 
-Tests: t_agent::failure_keeps_answer_and_closes_terminal, t_agent::write_and_ended_errors_close_and_return_the_error, t_agent::serve_reports_errors_and_keeps_answer
+Tests: t_agent::failure_keeps_answer_and_closes_terminal, t_agent::write_and_ended_errors_close_and_return_the_error, t_agent::serve_reports_errors_and_keeps_answer, t_agent::done_rename_failure_names_files_and_closes_first
 
 ### REQ_AGENT_REAL
 

@@ -237,6 +237,9 @@ pub trait Host {
     /// nothing when nothing more will come.
     fn read(&mut self, most_millis: u64) -> Option<Vec<u8>>;
 
+    /// Sleeps for this many milliseconds without reading the program.
+    fn pause(&mut self, millis: u64);
+
     /// Writes all these bytes, giving up with an error when nothing was taken for this many milliseconds.
     #[inline(never)]
     fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String>;
@@ -282,6 +285,11 @@ impl Host for Live {
         self.terminal.read(most_millis)
     }
 
+    /// Sleeps for this many milliseconds without reading the program.
+    fn pause(&mut self, millis: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+    }
+
     /// Writes all these bytes, giving up with an error when nothing was taken for this many milliseconds.
     fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
         self.terminal.write(bytes, most_millis)
@@ -321,6 +329,10 @@ fn look_interval_millis() -> u64 {
 }
 
 fn close_limit_millis() -> u64 {
+    10_000
+}
+
+fn drain_limit_millis() -> u64 {
     10_000
 }
 
@@ -476,18 +488,22 @@ pub fn screen_text(screen: &Screen) -> String {
     }
 }
 
-/// Turns ANSWER.part into ANSWER when it holds more than blanks and gives nothing, or gives the trimmed screen.
+/// Turns ANSWER.part into ANSWER when it holds more than blanks and gives nothing, or gives the trimmed screen;
+/// a failed rename gives an error naming both files and the reason.
 #[inline(never)]
-fn write_answer(answer: &str, screen: &Screen) -> String {
+fn write_answer(answer: &str, screen: &Screen) -> Result<String, String> {
     let part = format!("{answer}.part");
-    std::fs::read_to_string(part.as_str())
+    let has_answer = std::fs::read_to_string(part.as_str())
         .ok()
         .filter(|text| !text.trim().is_empty())
-        .map(|_| {
-            let _ = std::fs::rename(part.as_str(), answer);
-            String::new()
-        })
-        .unwrap_or_else(|| screen_text(screen))
+        .is_some();
+    if !has_answer {
+        return Ok(screen_text(screen));
+    }
+    match std::fs::rename(part.as_str(), answer) {
+        Ok(()) => Ok(String::new()),
+        Err(error) => Err(format!("rename {part} to {answer}: {error}")),
+    }
 }
 
 #[inline(never)]
@@ -515,8 +531,6 @@ fn write_act<T: Host>(host: &mut T, bytes: &[u8]) -> Option<Result<String, Strin
 pub fn ended_result<T: Host>(
     host: &mut T,
     act: Option<Act>,
-    screen: &Screen,
-    answer: &str,
     reason: String,
 ) -> Result<String, String> {
     let message = match &act {
@@ -524,7 +538,6 @@ pub fn ended_result<T: Host>(
         _ => reason.clone(),
     };
     host.close(close_limit_millis());
-    let _ = (screen, answer);
     Err(message)
 }
 
@@ -534,17 +547,28 @@ pub fn read_more<T: Host>(host: &mut T) -> Option<Vec<u8>> {
     host.read(read_limit_millis()).filter(|bytes| !bytes.is_empty())
 }
 
-/// Reads what is still to come after the program ended, until nothing came or nothing more will come.
+/// Reads what is still to come after the program ended, until nothing came, nothing more will come, or ten
+/// seconds by the clock have passed.
 #[inline(never)]
 pub fn drain_after_end<T: Host>(host: &mut T, screen: &mut Screen) {
-    while let Some(bytes) = read_more(host) {
-        screen.feed(bytes.as_slice());
+    let deadline = host.now().saturating_add(drain_limit_millis());
+    loop {
+        let now = host.now();
+        if now >= deadline {
+            return;
+        }
+        let remaining = deadline.saturating_sub(now).min(read_limit_millis());
+        match host.read(remaining).filter(|bytes| !bytes.is_empty()) {
+            Some(bytes) => screen.feed(bytes.as_slice()),
+            None => return,
+        }
     }
 }
 
 #[inline(never)]
 fn read_step<T: Host>(host: &mut T, screen: &mut Screen, can_read: &mut bool) -> Option<Result<String, String>> {
     if !*can_read {
+        host.pause(read_limit_millis());
         return None;
     }
     match host.read(read_limit_millis()) {
@@ -566,19 +590,22 @@ fn read_step<T: Host>(host: &mut T, screen: &mut Screen, can_read: &mut bool) ->
     }
 }
 
-/// Tells the turn that the program ended when it has, after reading what is still to come.
+/// Tells the turn that the program ended when it has, after reading what is still to come unless nothing more
+/// will come was already known.
 #[inline(never)]
 fn ended_finished<T: Host>(
     host: &mut T,
     end: linux::End,
     turn: &mut Turn,
     screen: &mut Screen,
-    answer: &str,
+    can_read: bool,
 ) -> Option<Result<String, String>> {
-    drain_after_end(host, screen);
+    if can_read {
+        drain_after_end(host, screen);
+    }
     let reason = end_reason(&end);
     let act = turn.tell(Told::Ended(reason.clone()), screen, host.now());
-    Some(ended_result(host, act, screen, answer, reason))
+    Some(ended_result(host, act, reason))
 }
 
 #[inline(never)]
@@ -586,12 +613,12 @@ pub fn ended_step<T: Host>(
     host: &mut T,
     turn: &mut Turn,
     screen: &mut Screen,
-    answer: &str,
+    can_read: bool,
 ) -> Option<Result<String, String>> {
     match host.ended() {
         Err(error) => Some(stop_with(host, error)),
         Ok(option) => match option {
-            Some(end) => ended_finished(host, end, turn, screen, answer),
+            Some(end) => ended_finished(host, end, turn, screen, can_read),
             None => None,
         },
     }
@@ -638,7 +665,7 @@ fn tick_step<T: Host>(
         Some(Act::Write(bytes)) => write_act(host, bytes.as_slice()),
         Some(Act::Done) => {
             host.close(close_limit_millis());
-            Some(Ok(write_answer(answer, screen)))
+            Some(write_answer(answer, screen))
         }
         Some(Act::Failed(message)) => {
             host.close(close_limit_millis());
@@ -663,7 +690,7 @@ fn step_session<T: Host>(
         Some(result) => return Some(result),
         None => {}
     }
-    match ended_step(host, turn, screen, answer) {
+    match ended_step(host, turn, screen, *can_read) {
         Some(result) => return Some(result),
         None => {}
     }

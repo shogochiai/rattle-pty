@@ -19,6 +19,8 @@ fn main() {
     loop_reads_answers_ticks_and_writes_with_limits();
     loop_ticks_while_program_writes_without_a_break();
     loop_ended_drains_and_tells_code_or_signal();
+    loop_pauses_when_nothing_more_will_come();
+    loop_ended_drain_stops_after_ten_seconds();
     ended_result_fallback_names_the_reason();
     program_for_uses_child_names_folder_and_no_fence();
     changed_is_told_after_fifteen_seconds_and_suppresses_repaste();
@@ -26,6 +28,7 @@ fn main() {
     newest_time_takes_the_newest_file_and_skips_folders_links_and_depth();
     done_moves_nonblank_part_and_closes_first();
     done_prints_trimmed_screen_when_part_is_blank_or_missing();
+    done_rename_failure_names_files_and_closes_first();
     failure_keeps_answer_and_closes_terminal();
     write_and_ended_errors_close_and_return_the_error();
     serve_reports_errors_and_keeps_answer();
@@ -333,8 +336,10 @@ struct Fake {
     reads: std::collections::VecDeque<(u64, Option<Vec<u8>>)>,
     feed_at: std::collections::VecDeque<(u64, Vec<u8>)>,
     always_data: bool,
+    always_byte: u8,
     data_until: Option<u64>,
     read_waits: Vec<u64>,
+    pauses: Vec<u64>,
     writes: Vec<(Vec<u8>, u64)>,
     write_times: Vec<u64>,
     write_error: Option<String>,
@@ -355,8 +360,10 @@ fn fake(now: u64, advance: u64) -> Fake {
         reads: std::collections::VecDeque::new(),
         feed_at: std::collections::VecDeque::new(),
         always_data: false,
+        always_byte: 0,
         data_until: None,
         read_waits: Vec::new(),
+        pauses: Vec::new(),
         writes: Vec::new(),
         write_times: Vec::new(),
         write_error: None,
@@ -392,9 +399,15 @@ impl Host for Fake {
             self.feed_at.push_front((at, bytes));
         }
         if self.always_data && self.data_until.map_or(true, |until| self.now < until) {
-            return Some(vec![0u8]);
+            return Some(vec![self.always_byte]);
         }
         Some(Vec::new())
+    }
+
+    #[inline(never)]
+    fn pause(&mut self, millis: u64) {
+        self.pauses.push(millis);
+        self.now = self.now.saturating_add(millis);
     }
 
     #[inline(never)]
@@ -591,7 +604,8 @@ fn loop_ended_drains_and_tells_code_or_signal() {
         Err(message) => assert!(message.contains("signal 9")),
     }
     assert!(killed.closed == vec![10_000]);
-    assert!(killed.read_waits == vec![250, 250]);
+    assert!(killed.read_waits == vec![250]);
+    assert!(killed.pauses.is_empty());
 
     let mut once = fake(0, 250);
     once.reads.push_back((10, None));
@@ -603,7 +617,8 @@ fn loop_ended_drains_and_tells_code_or_signal() {
         Err(message) => assert!(message.contains("exit 0")),
     }
     assert!(once.closed == vec![10_000]);
-    assert!(once.read_waits == vec![250, 250]);
+    assert!(once.read_waits == vec![250]);
+    assert!(once.pauses == vec![250]);
 
     let mut direct = fake(0, 0);
     direct.reads.push_back((0, Some(b"data".to_vec())));
@@ -623,28 +638,85 @@ fn loop_ended_drains_and_tells_code_or_signal() {
     let mut drain_screen = screen;
     agent::drain_after_end(&mut drain, &mut drain_screen);
     assert!(drain_screen.rows().get(0) == Some(&"onetwo".to_string()));
+    let mut full = fake(u64::MAX, 0);
+    let mut full_screen = screen::Screen::new(10, 4);
+    agent::drain_after_end(&mut full, &mut full_screen);
+    assert!(full.read_waits.is_empty());
+}
+
+fn loop_pauses_when_nothing_more_will_come() {
+    let mut host = fake(0, 250);
+    host.reads.push_back((250, Some(b"ready".to_vec())));
+    host.reads.push_back((250, Some(Vec::new())));
+    host.reads.push_back((250, None));
+    host.end_at = Some(15_250);
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", "/tmp/no-answer", "/work") {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("exit 0")),
+    }
+    assert!(host.read_waits == vec![250, 250, 250]);
+    assert!(host.pauses.len() == 58);
+    let mut all_250 = true;
+    for pause in host.pauses.iter() {
+        if *pause != 250 {
+            all_250 = false;
+        }
+    }
+    assert!(all_250);
+    assert!(host.looked == vec![(0, "/work".to_string()), (15_000, "/work".to_string())]);
+    assert!(host.writes.len() == 2);
+    match host.writes.get(0) {
+        Some(pair) => assert!(pair.0 == b"p".to_vec()),
+        None => assert!(false),
+    }
+    match host.writes.get(1) {
+        Some(pair) => assert!(pair.0 == b"\r".to_vec()),
+        None => assert!(false),
+    }
+    assert!(host.write_times == vec![1250, 2250]);
+    assert!(host.now == 15_250);
+    assert!(host.closed == vec![10_000]);
+}
+
+fn loop_ended_drain_stops_after_ten_seconds() {
+    let mut host = fake(0, 10);
+    host.always_data = true;
+    host.always_byte = b'x';
+    host.end_at = Some(0);
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", "/tmp/no-answer", "/work") {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("exit 0"));
+            assert!(message.contains("x"));
+        }
+    }
+    assert!(host.now >= 10_000);
+    assert!(host.now <= 10_250);
+    assert!(host.closed == vec![10_000]);
 }
 
 fn ended_result_fallback_names_the_reason() {
     let mut host = fake(0, 0);
     let screen = screen::Screen::new(4, 2);
-    match agent::ended_result(&mut host, None, &screen, "/tmp/no-answer", "stop".to_string()) {
+    match agent::ended_result(&mut host, None, "stop".to_string()) {
         Ok(_) => assert!(false),
         Err(message) => assert!(message == "stop"),
     }
     assert!(host.closed == vec![10_000]);
     let mut write_host = fake(0, 0);
-    match agent::ended_result(&mut write_host, Some(Act::Write(b"x".to_vec())), &screen, "/tmp/no-answer", "stop".to_string()) {
+    match agent::ended_result(&mut write_host, Some(Act::Write(b"x".to_vec())), "stop".to_string()) {
         Ok(_) => assert!(false),
         Err(message) => assert!(message.contains("stop")),
     }
     let mut done_host = fake(0, 0);
-    match agent::ended_result(&mut done_host, Some(Act::Done), &screen, "/tmp/no-answer", "stop".to_string()) {
+    match agent::ended_result(&mut done_host, Some(Act::Done), "stop".to_string()) {
         Ok(_) => assert!(false),
         Err(message) => assert!(message.contains("stop")),
     }
     let mut fail_host = fake(0, 0);
-    match agent::ended_result(&mut fail_host, Some(Act::Failed("said".to_string())), &screen, "/tmp/no-answer", "stop".to_string()) {
+    match agent::ended_result(&mut fail_host, Some(Act::Failed("said".to_string())), "stop".to_string()) {
         Ok(_) => assert!(false),
         Err(message) => assert!(message == "said"),
     }
@@ -856,6 +928,40 @@ fn done_prints_trimmed_screen_when_part_is_blank_or_missing() {
     let _ = std::fs::remove_dir_all(folder.as_str());
 }
 
+fn done_rename_failure_names_files_and_closes_first() {
+    let folder = temp_folder("rename_failure");
+    let answer = format!("{folder}/answer");
+    let part = format!("{answer}.part");
+    assert!(std::fs::create_dir_all(answer.as_str()).is_ok());
+    let inside = format!("{answer}/inside.txt");
+    let _ = std::fs::write(inside.as_str(), "inside");
+    let _ = std::fs::write(part.as_str(), "the final answer\n");
+    let mut host = fake(0, 250);
+    host.answer_watch = answer.clone();
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.feed_at.push_back((2500, b"\r\nDONE".to_vec()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains(answer.as_str()));
+            assert!(message.contains(part.as_str()));
+            assert!(message.contains("directory"));
+        }
+    }
+    assert!(host.closed == vec![10_000]);
+    assert!(host.part_at_close == Some(true));
+    match std::fs::read_to_string(part.as_str()) {
+        Ok(text) => assert!(text == "the final answer\n"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(inside.as_str()) {
+        Ok(text) => assert!(text == "inside"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
 fn failure_keeps_answer_and_closes_terminal() {
     let folder = temp_folder("failure_keeps");
     let answer = format!("{folder}/answer.txt");
@@ -949,17 +1055,17 @@ fn write_and_ended_errors_close_and_return_the_error() {
     let mut step_turn = turn::Turn::new(step_settings.turn, "p", 0);
     let mut step_screen = screen::Screen::new(20, 4);
     let mut step_none = fake(0, 0);
-    assert!(agent::ended_step(&mut step_none, &mut step_turn, &mut step_screen, "/tmp/no-answer").is_none());
+    assert!(agent::ended_step(&mut step_none, &mut step_turn, &mut step_screen, true).is_none());
     let mut step_some = fake(0, 0);
     step_some.ended_next.push_back(Ok(Some(linux::End::Exited(5))));
-    match agent::ended_step(&mut step_some, &mut step_turn, &mut step_screen, "/tmp/no-answer") {
+    match agent::ended_step(&mut step_some, &mut step_turn, &mut step_screen, true) {
         Some(Err(message)) => assert!(message.contains("exit 5")),
         _ => assert!(false),
     }
     assert!(step_some.closed == vec![10_000]);
     let mut step_err = fake(0, 0);
     step_err.ended_next.push_back(Err("wait: direct".to_string()));
-    match agent::ended_step(&mut step_err, &mut step_turn, &mut step_screen, "/tmp/no-answer") {
+    match agent::ended_step(&mut step_err, &mut step_turn, &mut step_screen, true) {
         Some(Err(message)) => assert!(message == "wait: direct"),
         _ => assert!(false),
     }
@@ -1188,6 +1294,8 @@ fn real_agent_script_ending_with_3_fails_and_keeps_answer() {
     let script_path = format!("{folder}/agent.sh");
     let script = "#!/bin/sh
 printf 'the program stops here\\n'
+exec 0<&- 1>&- 2>&-
+sleep 0.1
 exit 3
 ";
     let _ = std::fs::write(script_path.as_str(), script);
@@ -1201,6 +1309,7 @@ exit 3
     );
     let _ = std::fs::write(settings.as_str(), settings_text.as_str());
     let words = vec![settings, prompt, answer.clone(), folder.clone()];
+    let beginning = std::time::Instant::now();
     match agent::serve(&words) {
         Ok(_) => assert!(false),
         Err(message) => {
@@ -1209,6 +1318,7 @@ exit 3
             assert!(message.contains("the program stops here"));
         }
     }
+    assert!(beginning.elapsed().as_millis() >= 200);
     match std::fs::read_to_string(answer.as_str()) {
         Ok(text) => assert!(text == "old answer"),
         Err(_) => assert!(false),
