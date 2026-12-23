@@ -13,6 +13,14 @@ pub struct Screen {
     region_top: usize,
     region_bottom: usize,
     last_char: Option<char>,
+    hidden: Vec<char>,
+    autowrap: bool,
+    paste: bool,
+    insert: bool,
+    alternate: bool,
+    saved_normal: Option<(usize, usize, bool)>,
+    saved_alternate: Option<(usize, usize, bool)>,
+    answers: Vec<u8>,
     parser: Parser,
 }
 
@@ -32,6 +40,14 @@ impl Screen {
             region_top: 0,
             region_bottom: height.saturating_sub(1),
             last_char: None,
+            hidden: vec![' '; count],
+            autowrap: true,
+            paste: false,
+            insert: false,
+            alternate: false,
+            saved_normal: None,
+            saved_alternate: None,
+            answers: Vec::new(),
             parser: Parser::new(),
         }
     }
@@ -69,6 +85,18 @@ impl Screen {
         (self.column, self.row)
     }
 
+    /// Gives all the answers that wait, in the order of the questions, and forgets them.
+    pub fn answers(&mut self) -> Vec<u8> {
+        let taken = self.answers.clone();
+        self.answers.clear();
+        taken
+    }
+
+    /// Says whether a paste is to be marked, which mode 2004 turns on.
+    pub fn is_paste_marked(&self) -> bool {
+        self.paste
+    }
+
     fn apply(&mut self, action: &Action) {
         match action {
             Action::Print(character) => self.print(*character),
@@ -89,8 +117,15 @@ impl Screen {
             Action::Reset => {
                 let count = self.columns.saturating_mul(self.height);
                 self.cells = vec![' '; count];
+                self.hidden = vec![' '; count];
+                self.alternate = false;
                 self.region_top = 0;
                 self.region_bottom = self.height.saturating_sub(1);
+                self.autowrap = true;
+                self.paste = false;
+                self.insert = false;
+                self.saved_normal = None;
+                self.saved_alternate = None;
                 self.last_char = None;
                 self.move_to(0, 0);
             }
@@ -187,6 +222,141 @@ impl Screen {
                 self.wrap = false;
             }
             Action::Repeat(count) => self.repeat(*count),
+            Action::SaveCursor => self.save_cursor(),
+            Action::RestoreCursor => self.restore_cursor(),
+            Action::Mode(number, on) => {
+                if *number == 4 {
+                    self.insert = *on;
+                }
+            }
+            Action::PrivateMode(number, on) => self.private_mode(*number, *on),
+            Action::ReportStatus => self.answer(b"\x1b[0n"),
+            Action::ReportCursor => self.report_cursor(),
+            Action::ReportDevice => self.answer(b"\x1b[?62;22c"),
+            Action::ReportDeviceSecondary => self.answer(b"\x1b[>0;0;0c"),
+            Action::ReportSize => self.report_size(),
+            Action::ReportMode(number) => self.report_mode(*number),
+            Action::SoftReset => self.soft_reset(),
+        }
+    }
+
+    fn save_cursor(&mut self) {
+        let place = Some((self.column, self.row, self.wrap));
+        if self.alternate {
+            self.saved_alternate = place;
+        } else {
+            self.saved_normal = place;
+        }
+    }
+
+    fn restore_cursor(&mut self) {
+        let saved = if self.alternate {
+            self.saved_alternate
+        } else {
+            self.saved_normal
+        };
+        let (column, row, wrap) = match saved {
+            Some(place) => place,
+            None => (0, 0, false),
+        };
+        self.column = column.min(self.columns.saturating_sub(1));
+        self.row = row.min(self.height.saturating_sub(1));
+        self.wrap = wrap;
+    }
+
+    fn private_mode(&mut self, number: usize, on: bool) {
+        match number {
+            7 => self.autowrap = on,
+            2004 => self.paste = on,
+            47 | 1047 => {
+                if on {
+                    self.show_alternate();
+                } else {
+                    self.show_normal();
+                }
+            }
+            1049 => {
+                if on {
+                    self.save_cursor();
+                    self.show_alternate();
+                } else {
+                    self.show_normal();
+                    self.restore_cursor();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn show_alternate(&mut self) {
+        if self.alternate {
+            return;
+        }
+        let count = self.columns.saturating_mul(self.height);
+        let shown = self.cells.clone();
+        self.cells = self.hidden.clone();
+        self.hidden = shown;
+        self.cells = vec![' '; count];
+        self.alternate = true;
+    }
+
+    fn show_normal(&mut self) {
+        if !self.alternate {
+            return;
+        }
+        let shown = self.cells.clone();
+        self.cells = self.hidden.clone();
+        self.hidden = shown;
+        self.alternate = false;
+    }
+
+    fn answer_limit() -> usize {
+        4096
+    }
+
+    fn answer(&mut self, bytes: &[u8]) {
+        let next = self.answers.len().saturating_add(bytes.len());
+        if next <= Self::answer_limit() {
+            self.answers.extend_from_slice(bytes);
+        }
+    }
+
+    fn report_cursor(&mut self) {
+        let text = format!(
+            "\x1b[{};{}R",
+            self.row.saturating_add(1),
+            self.column.saturating_add(1)
+        );
+        self.answer(text.as_bytes());
+    }
+
+    fn report_size(&mut self) {
+        let text = format!("\x1b[8;{};{}t", self.height, self.columns);
+        self.answer(text.as_bytes());
+    }
+
+    fn report_mode(&mut self, number: usize) {
+        let state = match number {
+            4 => mode_state(self.insert),
+            7 => mode_state(self.autowrap),
+            2004 => mode_state(self.paste),
+            47 | 1047 | 1049 => mode_state(self.alternate),
+            _ => 0,
+        };
+        let text = format!("\x1b[?{};{}$y", number, state);
+        self.answer(text.as_bytes());
+    }
+
+    fn soft_reset(&mut self) {
+        self.region_top = 0;
+        self.region_bottom = self.height.saturating_sub(1);
+        self.insert = false;
+        self.autowrap = true;
+        self.paste = false;
+        if self.alternate {
+            self.saved_alternate = None;
+        } else {
+            self.saved_normal = None;
         }
     }
 
@@ -233,6 +403,14 @@ impl Screen {
 
     fn print(&mut self, character: char) {
         if self.wrap {
+            if !self.autowrap {
+                let index = self.position();
+                self.cells.iter_mut().skip(index).take(1).for_each(|cell| {
+                    *cell = character;
+                });
+                self.last_char = Some(character);
+                return;
+            }
             self.wrap = false;
             self.column = 0;
             if self.row == self.region_bottom {
@@ -240,6 +418,11 @@ impl Screen {
             } else if self.row.saturating_add(1) < self.height {
                 self.row = self.row.saturating_add(1);
             }
+        }
+        if self.insert {
+            let start = self.position();
+            let end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
+            self.shift_cells(start, end, false, 1);
         }
         let index = self.row.saturating_mul(self.columns).saturating_add(self.column);
         self.cells.iter_mut().skip(index).take(1).for_each(|cell| {
@@ -380,4 +563,8 @@ impl Screen {
     fn position(&self) -> usize {
         self.row.saturating_mul(self.columns).saturating_add(self.column)
     }
+}
+
+fn mode_state(on: bool) -> usize {
+    if on { 1 } else { 2 }
 }

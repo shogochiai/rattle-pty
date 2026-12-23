@@ -32,7 +32,7 @@ or excluded for a reason, every function is proved, and every requirement has a 
 ## Tests
 
 - A test is a function with no arguments at the top level of a `test` unit, `fn NAME() {`, closed by a lone `}`, and
-  called by `main`. It uses `assert!`. The interpreter has no threads, files, arguments or network.
+  called by `main`. It uses `assert!`. It gets no arguments, and it uses no files and no network.
   A bound test that `main` doesn't call shows nothing, and the gate says so.
 - The judge sees a requirement's text, the bodies of its bound tests, and the functions of the test unit and its kits that
   these use, and nothing else. So the body shows the inputs and what is expected of them, and the text says no more than
@@ -41,5 +41,5 @@ or excluded for a reason, every function is proved, and every requirement has a 
 
 ## Measuring
 
-`python3 /home/user/luci-rt/host/step4.py --root FOLDER --missed UNIT` measures a unit and those below it, and names
-the paths that no test takes. A path reads `function start [block:arm, ...] end`.
+`LUCI_TOOLS=/opt/luci/tool/4dbc5063f0b1 python3 /home/user/luci-rt/host/step4.py --root FOLDER --missed` measures all
+units of the folder, and names the paths that no test takes. A path reads `function start [block:arm, ...] end`.

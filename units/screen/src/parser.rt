@@ -30,6 +30,17 @@ pub enum Action {
     InsertCells(usize),
     DeleteCells(usize),
     Repeat(usize),
+    SaveCursor,
+    RestoreCursor,
+    Mode(usize, bool),
+    PrivateMode(usize, bool),
+    ReportStatus,
+    ReportCursor,
+    ReportDevice,
+    ReportDeviceSecondary,
+    ReportSize,
+    ReportMode(usize),
+    SoftReset,
 }
 
 /// A byte state machine: UTF-8, controls, escape sequences and the strings that follow them.
@@ -37,8 +48,8 @@ pub struct Parser {
     mode: u8,
     parameters: Vec<usize>,
     number: usize,
-    private: bool,
-    intermediate: bool,
+    private: Option<u8>,
+    intermediate: Option<u8>,
     osc: bool,
     escaped: bool,
     pending: u8,
@@ -53,8 +64,8 @@ impl Parser {
             mode: 0,
             parameters: Vec::new(),
             number: 0,
-            private: false,
-            intermediate: false,
+            private: None,
+            intermediate: None,
             osc: false,
             escaped: false,
             pending: 0,
@@ -162,8 +173,8 @@ impl Parser {
         } else if byte == b'[' {
             self.parameters.clear();
             self.number = 0;
-            self.private = false;
-            self.intermediate = false;
+            self.private = None;
+            self.intermediate = None;
             self.mode = 3;
         } else if byte == b']' {
             self.osc = true;
@@ -185,6 +196,12 @@ impl Parser {
         } else if byte == b'M' {
             self.mode = 0;
             out.push(Action::ReverseIndex);
+        } else if byte == b'7' {
+            self.mode = 0;
+            out.push(Action::SaveCursor);
+        } else if byte == b'8' {
+            self.mode = 0;
+            out.push(Action::RestoreCursor);
         } else if byte < 0x30 {
             self.mode = 2;
         } else {
@@ -200,7 +217,7 @@ impl Parser {
         } else if byte < 0x20 {
             self.ascii(byte, out);
         } else if byte < 0x30 {
-            self.intermediate = true;
+            self.intermediate = Some(byte);
         } else if byte < 0x3A {
             let digit = usize::from(byte & 0x0F);
             self.number = self.number.saturating_mul(10).saturating_add(digit);
@@ -208,7 +225,7 @@ impl Parser {
             self.push_number();
             self.number = 0;
         } else if byte < 0x40 {
-            self.private = true;
+            self.private = Some(byte);
         } else {
             self.mode = 0;
             self.finish_csi(byte, out);
@@ -227,9 +244,54 @@ impl Parser {
 
     fn finish_csi(&mut self, byte: u8, out: &mut Vec<Action>) {
         self.push_number();
-        if self.private || self.intermediate {
-            return;
+        match self.private {
+            Some(b'?') => self.finish_private_csi(byte, out),
+            Some(b'>') => self.finish_secondary_csi(byte, out),
+            Some(_) => {}
+            None => self.finish_unprefixed_csi(byte, out),
         }
+    }
+
+    fn finish_private_csi(&self, byte: u8, out: &mut Vec<Action>) {
+        match self.intermediate {
+            None => match byte {
+                b'h' => self.private_mode_actions(true, out),
+                b'l' => self.private_mode_actions(false, out),
+                _ => {}
+            },
+            Some(b'$') => {
+                if byte == b'p' {
+                    out.push(Action::ReportMode(self.parameter(0)));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn finish_secondary_csi(&self, byte: u8, out: &mut Vec<Action>) {
+        match self.intermediate {
+            None => {
+                if byte == b'c' && self.parameter(0) == 0 {
+                    out.push(Action::ReportDeviceSecondary);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn finish_unprefixed_csi(&self, byte: u8, out: &mut Vec<Action>) {
+        match self.intermediate {
+            Some(b'!') => {
+                if byte == b'p' {
+                    out.push(Action::SoftReset);
+                }
+            }
+            Some(_) => {}
+            None => self.finish_plain_csi(byte, out),
+        }
+    }
+
+    fn finish_plain_csi(&self, byte: u8, out: &mut Vec<Action>) {
         let first = self.parameter(0);
         let second = self.parameter(1);
         match byte {
@@ -253,8 +315,37 @@ impl Parser {
             b'@' => out.push(Action::InsertCells(first.max(1))),
             b'P' => out.push(Action::DeleteCells(first.max(1))),
             b'b' => out.push(Action::Repeat(first.max(1))),
+            b's' => out.push(Action::SaveCursor),
+            b'u' => out.push(Action::RestoreCursor),
+            b'n' => match first {
+                5 => out.push(Action::ReportStatus),
+                6 => out.push(Action::ReportCursor),
+                _ => {}
+            },
+            b'c' => match first {
+                0 => out.push(Action::ReportDevice),
+                _ => {}
+            },
+            b't' => match first {
+                18 => out.push(Action::ReportSize),
+                _ => {}
+            },
+            b'h' => self.mode_actions(true, out),
+            b'l' => self.mode_actions(false, out),
             _ => {}
         }
+    }
+
+    fn mode_actions(&self, on: bool, out: &mut Vec<Action>) {
+        self.parameters
+            .iter()
+            .for_each(|parameter| out.push(Action::Mode(*parameter, on)));
+    }
+
+    fn private_mode_actions(&self, on: bool, out: &mut Vec<Action>) {
+        self.parameters
+            .iter()
+            .for_each(|parameter| out.push(Action::PrivateMode(*parameter, on)));
     }
 
     fn in_string(&mut self, byte: u8) {

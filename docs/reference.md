@@ -29,9 +29,9 @@ Tests: t_screen::each_character_takes_one_cell, t_screen::a_cut_character_is_put
 
 A character lands at the cursor, wraps, and scrolls
 
-A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in that column, and only the next character wraps to the start of the next row. On the region's last row a wrap moves the region's rows up one: its first row is lost and an empty row comes in at its last. Below the region a wrap at the screen's last row goes to the start of that same row.
+A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in that column, and only the next character wraps to the start of the next row while mode 7 is on. While mode 7 is off, a character replaces the one in the last column and the cursor stays there, and whether a character wraps depends on mode 7 when it comes. On the region's last row a wrap moves the region's rows up one: its first row is lost and an empty row comes in at its last. Below the region a wrap at the screen's last row goes to the start of that same row.
 
-Tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up
+Tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up, t_screen::the_last_column_wraps_only_while_mode_seven_is_on
 
 ### REQ_SCREEN_CONTROLS
 
@@ -91,19 +91,59 @@ Tests: t_screen::j_erases_to_the_end_to_the_cursor_and_all, t_screen::k_erases_t
 
 ### REQ_SCREEN_ESCAPES
 
-ESC c, D, E and M
+ESC D, E and M
 
-ESC c starts again with an empty screen, the cursor at the top left, and the whole screen as the region. ESC D moves down as a line feed does. ESC E moves down too, but to the first column. ESC M moves up, and on the region's first row it moves the region's rows down by one. On the region's last row ESC D and ESC E scroll the region's rows up by one, and below the region they stop at the screen's last row. Above the region ESC M stops at the screen's first row.
+ESC D moves down as a line feed does. ESC E moves down too, but to the first column. ESC M moves up, and on the region's first row it moves the region's rows down by one. On the region's last row ESC D and ESC E scroll the region's rows up by one, and below the region they stop at the screen's last row. Above the region ESC M stops at the screen's first row.
 
-Tests: t_screen::esc_c_resets, t_screen::esc_d_and_e_move_down, t_screen::esc_m_moves_up_and_scrolls_down_on_the_first_row
+Tests: t_screen::esc_d_and_e_move_down, t_screen::esc_m_moves_up_and_scrolls_down_on_the_first_row
 
 ### REQ_SCREEN_IGNORED
 
 Every other sequence is taken whole and does nothing
 
-ESC [ with ?, >, = or < in front of its parameters, with a character from space to / before the final, or with a final that is not named above; ESC with a character from space to / and one more; and the strings that ESC ], ESC P, ESC X, ESC ^ and ESC _ start, which end with ESC \ or, for ESC ], with BEL — all do nothing, also when cut between two feeds. Inside ESC [ and between ESC and the character after it, a control character such as a line feed acts at once and the sequence goes on; ESC starts a new sequence, and 0x18 and 0x1a end the sequence with nothing done. A number too large for its type, or more parameters than are kept, neither fails nor grows without a bound.
+ESC [ with ?, >, $ or ! acts only for the sequences named in the requirements above; other sequences with those prefixes, with = or < in front of their parameters, with another character from space to / before the final, or with a final that is not named above, do nothing. The final characters s and u leave the list that does nothing, and h, l, n, c and t act only with the numbers named above. ESC with any other character than those named above, with a character from space to / and one more; and the strings that ESC ], ESC P, ESC X, ESC ^ and ESC _ start, which end with ESC \ or, for ESC ], with BEL — all do nothing, also when cut between two feeds. Inside ESC [ and between ESC and the character after it, a control character such as a line feed acts at once and the sequence goes on; ESC starts a new sequence, and 0x18 and 0x1a end the sequence with nothing done. A number too large for its type, or more parameters than are kept, neither fails nor grows without a bound.
 
 Tests: t_screen::a_private_csi_does_nothing, t_screen::a_csi_with_an_intermediate_or_unknown_final_does_nothing, t_screen::a_control_inside_a_sequence_acts_and_goes_on, t_screen::esc_with_an_intermediate_and_one_more_does_nothing, t_screen::a_string_ends_with_bel_or_esc_backslash, t_screen::parameters_and_numbers_are_bounded
+
+### REQ_SCREEN_KEPT
+
+The cursor's place is kept and restored
+
+The cursor's place is its column, its row and whether a wrap is due. ESC 7 and ESC [ s keep the place of the screen that is shown, and ESC 8 and ESC [ u bring it back as often as they come, or go to the top left if none was kept. The normal screen and the alternate screen each keep a place of its own. ESC [ ? u, ESC [ > 1 u, ESC [ < u and ESC [ ? 1 s do nothing.
+
+Tests: t_screen::esc_seven_and_s_keep_and_esc_eight_and_u_bring_back, t_screen::each_screen_keeps_its_own_place, t_screen::the_other_save_and_restore_sequences_do_nothing
+
+### REQ_SCREEN_MODES
+
+Modes turn on and off with CSI
+
+ESC [ ? n h turns mode n on and ESC [ ? n l turns it off; several numbers are done in their order, and a number not named here does nothing. Mode 7 starts on and decides whether a character after one in the last column wraps; while it is off the character replaces the one in the last column and the cursor stays there, and what counts is the mode when that next character comes. Mode 2004 starts off and decides whether a paste is to be marked, which is_paste_marked says. Modes 47, 1047 and 1049 choose the screens as REQ_SCREEN_ALTERNATE says. ESC [ 4 h turns insert mode on and ESC [ 4 l turns it off, with no ?; it starts off, and while it is on a character pushes the rest of its row right by one cell before it is written, and what is pushed over the last column is lost.
+
+Tests: t_screen::modes_turn_on_and_off_in_their_order, t_screen::is_paste_marked_says_mode_2004, t_screen::insert_mode_four_pushes_the_row
+
+### REQ_SCREEN_ALTERNATE
+
+The alternate screen
+
+There are two screens of the same size, the normal one and the alternate one; row and rows read the screen that is shown, and what a program writes goes there. Modes 47 and 1047 turned on show the alternate screen, which is empty each time a program goes there; turned off they show the normal screen again, with its rows as they were. If the screen asked for is already shown nothing happens. The cursor's place stays the same both ways. Mode 1049 turned on is ESC 7 and then 1047 turned on, and turned off it is 1047 turned off and then ESC 8. The scrolling region and the modes are the same for both screens.
+
+Tests: t_screen::the_alternate_screen_is_empty_and_the_normal_keeps_its_rows, t_screen::going_again_is_nothing_and_the_cursor_stays, t_screen::mode_1049_saves_and_restores_the_cursor, t_screen::the_region_and_the_modes_are_shared
+
+### REQ_SCREEN_ANSWERS
+
+The terminal's answers to questions
+
+The answers the terminal sends back wait until they are taken: answers gives all of them as a Vec<u8>, in the order of the questions, and forgets them. ESC [ 5 n gives b"\x1b[0n". ESC [ 6 n gives b"\x1b[<row>;<column>R" with the cursor's row and column counted from 1, as b"\x1b[3;10R" for row 3 and column 10. ESC [ c and ESC [ 0 c give b"\x1b[?62;22c". ESC [ > c and ESC [ > 0 c give b"\x1b[>0;0;0c". ESC [ 18 t gives b"\x1b[8;<rows>;<columns>t" for the screen's rows and columns, as b"\x1b[8;24;80t" for 80 columns and 24 rows. ESC [ ? n $ p gives b"\x1b[?<n>;<status>$y"; the status is 1 for a mode that is on, 2 for one that is off and 0 for a number that isn't in REQ_SCREEN_MODES, and 47, 1047 and 1049 are on while the alternate screen is shown. With another number n, c and t ask nothing that is answered here. An answer with which more than 4096 bytes would wait is left out as a whole.
+
+Tests: t_screen::each_question_has_its_answer, t_screen::answers_come_in_order_and_are_forgotten, t_screen::a_mode_answer_is_on_off_or_unknown, t_screen::an_answer_past_the_limit_is_left_out_whole
+
+### REQ_SCREEN_RESET
+
+ESC c and ESC [ ! p reset
+
+ESC c makes everything as it was at the start: both screens are empty, the normal screen is shown, the cursor is at the top left, and the region, the modes, the kept places and the last written character are forgotten. Only answers that wait stay. ESC [ ! p makes the region the whole screen, puts modes 4, 7 and 2004 back to the start, and forgets the kept place of the screen that is shown; the rows, the cursor's place and which screen is shown stay as they are.
+
+Tests: t_screen::esc_c_resets, t_screen::bang_p_puts_the_region_and_modes_back
 
 ## Exclusions (0)
 
