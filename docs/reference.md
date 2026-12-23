@@ -29,7 +29,7 @@ Tests: t_screen::each_character_takes_one_cell, t_screen::a_cut_character_is_put
 
 A character lands at the cursor, wraps, and scrolls
 
-A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in that column, and only the next character wraps to the start of the next row. On the last row a wrap moves every row up one: the top is lost and an empty row comes in below.
+A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in that column, and only the next character wraps to the start of the next row. On the region's last row a wrap moves the region's rows up one: its first row is lost and an empty row comes in at its last. Below the region a wrap at the screen's last row goes to the start of that same row.
 
 Tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up
 
@@ -37,15 +37,47 @@ Tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column
 
 Backspace, tab, return, line feed and the others
 
-Backspace moves one left but not past the first column. Tab moves to the next column that 8 divides, but not past the last. Carriage return moves to the first column. Line feed, vertical tab and form feed move down one, scrolling on the last row. A move after a character in the last column means no wrap is due any more. Other control characters do nothing.
+Backspace moves one left but not past the first column. Tab moves to the next column that 8 divides, but not past the last. Carriage return moves to the first column. Line feed, vertical tab and form feed move down one; on the region's last row they scroll the region's rows up one, and below the region the cursor stops at the screen's last row. A move after a character in the last column means no wrap is due any more. Other control characters do nothing.
 
 Tests: t_screen::backspace_tab_and_carriage_return_move, t_screen::line_feed_vertical_tab_and_form_feed_move_down, t_screen::a_move_cancels_a_wrap, t_screen::other_controls_do_nothing
+
+### REQ_SCREEN_REGION
+
+The scrolling region and the cursor at its edges
+
+ESC [ FIRST ; LAST r makes rows FIRST to LAST the region that scrolls, and moves the cursor to the top left of the screen; rows count from 1. An absent or 0 FIRST is 1, and an absent, 0 or beyond the screen LAST is the screen's last row, while a FIRST beyond the screen counts as the last row. If FIRST isn't above LAST, nothing happens. At the start the region is the whole screen, and ESC c makes it that again. On the region's last row a line feed, vertical tab, form feed, ESC D, ESC E and a wrap scroll only the region's rows up by one; on its first row ESC M scrolls only the region's rows down by one. On other rows they move the cursor and do not scroll. Below the region the cursor stops at the screen's last row, and a wrap there goes to the start of that same row; above the region ESC M stops at the screen's first row.
+
+Tests: t_screen::the_region_is_the_whole_screen_and_esc_c_restores_it, t_screen::r_sets_the_region_and_homes_the_cursor, t_screen::first_not_above_last_does_nothing, t_screen::the_region_scrolls_only_its_rows, t_screen::below_the_region_the_cursor_stops_at_the_last_row
+
+### REQ_SCREEN_ROWS
+
+CSI inserts, deletes and scrolls rows
+
+ESC [ n L inserts n empty rows at the cursor's row, moving that row and the rows below it in the region down and losing what is pushed past the region's last row. ESC [ n M deletes n rows from the cursor's row on, moving the rows below them in the region up and bringing empty rows in at the region's end. Both leave the cursor in the first column with no wrap due, and do nothing at all when the cursor is outside the region. ESC [ n S scrolls the region's rows up by n and ESC [ n T scrolls them down by n, wherever the cursor is; empty rows come in, and the cursor and any wrap due stay as they were. An absent or 0 n counts as 1, and an n larger than the region counts as the whole region.
+
+Tests: t_screen::l_inserts_rows_within_the_region, t_screen::m_deletes_rows_within_the_region, t_screen::s_and_t_scroll_the_region
+
+### REQ_SCREEN_SHIFT
+
+CSI inserts and deletes cells in a row
+
+ESC [ n @ inserts n empty cells at the cursor, moving the rest of the row right and losing what is pushed past the last column. ESC [ n P deletes n cells from the cursor on, moving the rest of the row left and bringing empty cells in at its end. Both work on any row, in the region or not, leave the cursor where it is, and clear any wrap due. An absent or 0 n counts as 1, and an n larger than the rest of the row counts as the rest of the row.
+
+Tests: t_screen::at_inserts_cells, t_screen::p_deletes_cells
+
+### REQ_SCREEN_REPEAT
+
+CSI repeats the last character written
+
+ESC [ n b writes the last character that was written n more times, as if the program had sent it again, with the same wrapping and scrolling. If no character has been written since the start or since ESC c, nothing happens. An absent or 0 n counts as 1, and an n larger than the number of cells counts as that many.
+
+Tests: t_screen::b_repeats_the_last_character
 
 ### REQ_SCREEN_CSI_MOVE
 
 CSI moves the cursor
 
-ESC [ with final A, B, C, D moves up, down, right, left, not off the screen; E and F down and up to the first column; G and ` to a column; d to a row; H and f to a row and a column. A parameter that is absent or 0 counts as 1; columns and rows count from 1; one beyond the edge is the edge.
+ESC [ with final A, B, C, D moves up, down, right, left, not off the screen; E and F down and up to the first column; G and ` to a column; d to a row; H and f to a row and a column. A and F stop at the region's first row, or at the screen's first row when the cursor is above the region; B and E stop at the region's last row, or at the screen's last row when the cursor is below it. The other moves know nothing of the region. A parameter that is absent or 0 counts as 1; columns and rows count from 1; one beyond the edge is the edge.
 
 Tests: t_screen::the_cursor_moves_by_the_count_and_stays_on_the_screen, t_screen::e_and_f_move_down_and_up_to_the_first_column, t_screen::g_backtick_and_d_move_to_a_column_or_row, t_screen::h_and_f_move_to_a_row_and_column, t_screen::an_absent_or_zero_parameter_is_one, t_screen::one_beyond_the_edge_is_the_edge
 
@@ -53,7 +85,7 @@ Tests: t_screen::the_cursor_moves_by_the_count_and_stays_on_the_screen, t_screen
 
 CSI erases spans
 
-ESC [ J with 0 or no parameter erases from the cursor to the end of the screen, with 1 from the start to the cursor and with it, and with 2 or 3 the whole screen. K does the same for the cursor's row. X erases that many cells from the cursor on, within the row. The cursor stays where it is.
+ESC [ J with 0 or no parameter erases from the cursor to the end of the screen, with 1 from the start to the cursor and with it, and with 2 or 3 the whole screen. K does the same for the cursor's row. X erases that many cells from the cursor on, within the row; with no parameter or 0 it erases one cell. The cursor stays where it is.
 
 Tests: t_screen::j_erases_to_the_end_to_the_cursor_and_all, t_screen::k_erases_the_row, t_screen::x_erases_cells_from_the_cursor_within_the_row
 
@@ -61,7 +93,7 @@ Tests: t_screen::j_erases_to_the_end_to_the_cursor_and_all, t_screen::k_erases_t
 
 ESC c, D, E and M
 
-ESC c starts again with an empty screen and the cursor at the top left. ESC D moves down as a line feed does. ESC E moves down too, but to the first column. ESC M moves up, and on the first row it moves every row down by one.
+ESC c starts again with an empty screen, the cursor at the top left, and the whole screen as the region. ESC D moves down as a line feed does. ESC E moves down too, but to the first column. ESC M moves up, and on the region's first row it moves the region's rows down by one. On the region's last row ESC D and ESC E scroll the region's rows up by one, and below the region they stop at the screen's last row. Above the region ESC M stops at the screen's first row.
 
 Tests: t_screen::esc_c_resets, t_screen::esc_d_and_e_move_down, t_screen::esc_m_moves_up_and_scrolls_down_on_the_first_row
 
@@ -69,9 +101,9 @@ Tests: t_screen::esc_c_resets, t_screen::esc_d_and_e_move_down, t_screen::esc_m_
 
 Every other sequence is taken whole and does nothing
 
-ESC [ with ?, >, = or < in front of its parameters, with a character from space to / before the final, or with a final that is not above; ESC with a character from space to / and one more; and the strings that ESC ], ESC P, ESC X, ESC ^ and ESC _ start, which end with ESC \ or, for ESC ], with BEL — all do nothing, also when cut between two feeds. A number too large for its type, or more parameters than are kept, neither fails nor grows without a bound.
+ESC [ with ?, >, = or < in front of its parameters, with a character from space to / before the final, or with a final that is not named above; ESC with a character from space to / and one more; and the strings that ESC ], ESC P, ESC X, ESC ^ and ESC _ start, which end with ESC \ or, for ESC ], with BEL — all do nothing, also when cut between two feeds. Inside ESC [ and between ESC and the character after it, a control character such as a line feed acts at once and the sequence goes on; ESC starts a new sequence, and 0x18 and 0x1a end the sequence with nothing done. A number too large for its type, or more parameters than are kept, neither fails nor grows without a bound.
 
-Tests: t_screen::a_private_csi_does_nothing, t_screen::a_csi_with_an_intermediate_or_unknown_final_does_nothing, t_screen::esc_with_an_intermediate_and_one_more_does_nothing, t_screen::a_string_ends_with_bel_or_esc_backslash, t_screen::parameters_and_numbers_are_bounded
+Tests: t_screen::a_private_csi_does_nothing, t_screen::a_csi_with_an_intermediate_or_unknown_final_does_nothing, t_screen::a_control_inside_a_sequence_acts_and_goes_on, t_screen::esc_with_an_intermediate_and_one_more_does_nothing, t_screen::a_string_ends_with_bel_or_esc_backslash, t_screen::parameters_and_numbers_are_bounded
 
 ## Exclusions (0)
 
