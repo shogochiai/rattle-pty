@@ -1,19 +1,37 @@
 //! The cells of a screen and the cursor, carrying out the parser's actions.
 
 use super::parser::{Action, Parser};
+use super::width;
+
+#[derive(Clone)]
+struct Cell {
+    character: char,
+    marks: Vec<char>,
+    second: bool,
+}
+
+impl Cell {
+    fn blank() -> Cell {
+        Cell {
+            character: ' ',
+            marks: Vec::new(),
+            second: false,
+        }
+    }
+}
 
 /// The screen of a terminal: its cells, its cursor and the parser of what was written to it.
 pub struct Screen {
     columns: usize,
     height: usize,
-    cells: Vec<char>,
+    cells: Vec<Cell>,
     column: usize,
     row: usize,
     wrap: bool,
     region_top: usize,
     region_bottom: usize,
     last_char: Option<char>,
-    hidden: Vec<char>,
+    hidden: Vec<Cell>,
     autowrap: bool,
     paste: bool,
     insert: bool,
@@ -33,14 +51,14 @@ impl Screen {
         Screen {
             columns,
             height,
-            cells: vec![' '; count],
+            cells: vec![Cell::blank(); count],
             column: 0,
             row: 0,
             wrap: false,
             region_top: 0,
             region_bottom: height.saturating_sub(1),
             last_char: None,
-            hidden: vec![' '; count],
+            hidden: vec![Cell::blank(); count],
             autowrap: true,
             paste: false,
             insert: false,
@@ -65,13 +83,20 @@ impl Screen {
         if index >= self.height {
             return String::new();
         }
-        let text: String = self
-            .cells
+        let start = index.saturating_mul(self.columns);
+        let mut text = String::new();
+        self.cells
             .iter()
-            .skip(index.saturating_mul(self.columns))
+            .skip(start)
             .take(self.columns)
-            .copied()
-            .collect();
+            .for_each(|cell| {
+                if !cell.second {
+                    text.push(cell.character);
+                    for mark in cell.marks.iter() {
+                        text.push(*mark);
+                    }
+                }
+            });
         text.trim_end_matches(' ').to_string()
     }
 
@@ -97,6 +122,221 @@ impl Screen {
         self.paste
     }
 
+    fn put_cell(&mut self, index: usize, character: char, second: bool) {
+        self.cells
+            .iter_mut()
+            .skip(index)
+            .take(1)
+            .for_each(|cell| {
+                cell.character = character;
+                cell.marks.clear();
+                cell.second = second;
+            });
+    }
+
+    fn is_second(&self, index: usize) -> bool {
+        match self.cells.get(index) {
+            Some(cell) => cell.second,
+            None => false,
+        }
+    }
+
+    fn clear_half(&mut self, row: usize, column: usize) {
+        let index = row
+            .saturating_mul(self.columns)
+            .saturating_add(column);
+        if self.is_second(index) {
+            self.put_cell(index, ' ', false);
+            self.put_cell(index.saturating_sub(1), ' ', false);
+        }
+    }
+
+    fn insert_clear(&mut self, row: usize, column: usize, count: usize) {
+        let span = self.columns.saturating_sub(column);
+        let pushed = count.min(span);
+        let cut = self.columns.saturating_sub(pushed);
+        self.clear_half(row, column);
+        self.clear_half(row, cut);
+    }
+
+    fn delete_clear(&mut self, row: usize, column: usize, count: usize) {
+        let span = self.columns.saturating_sub(column);
+        let removed = count.min(span);
+        self.clear_half(row, column);
+        self.clear_half(row, column.saturating_add(removed));
+    }
+
+    fn advance_row(&mut self) {
+        if self.row == self.region_bottom {
+            self.shift_rows(self.region_top, self.region_bottom, true, 1);
+        } else if self.row.saturating_add(1) < self.height {
+            self.row = self.row.saturating_add(1);
+        }
+    }
+
+    fn join(&mut self, character: char) {
+        let index = if self.wrap {
+            self.position()
+        } else if self.column == 0 {
+            return;
+        } else {
+            self.position().saturating_sub(1)
+        };
+        let mut second = false;
+        self.cells
+            .iter()
+            .skip(index)
+            .take(1)
+            .for_each(|cell| {
+                second = cell.second;
+            });
+        let target = if second {
+            index.saturating_sub(1)
+        } else {
+            index
+        };
+        let mut accepted = false;
+        self.cells
+            .iter_mut()
+            .skip(target)
+            .take(1)
+            .for_each(|cell| {
+                if cell.marks.len() < 8 {
+                    cell.marks.push(character);
+                    accepted = true;
+                }
+            });
+        if accepted {
+            self.last_char = Some(character);
+        }
+    }
+
+    fn print_narrow(&mut self, character: char) {
+        let row = self.row;
+        let column = self.column;
+        if self.insert {
+            self.insert_clear(row, column, 1);
+            let start = self.position();
+            let end = row
+                .saturating_mul(self.columns)
+                .saturating_add(self.columns);
+            self.shift_cells(start, end, false, 1);
+        }
+        self.clear_half(row, column);
+        self.clear_half(row, column.saturating_add(1));
+        let index = self.position();
+        self.put_cell(index, character, false);
+        self.last_char = Some(character);
+        if column.saturating_add(1) >= self.columns {
+            self.wrap = true;
+        } else {
+            self.column = column.saturating_add(1);
+            self.wrap = false;
+        }
+    }
+
+    fn write_wide(&mut self, character: char) {
+        let row = self.row;
+        let column = self.column;
+        if self.insert {
+            self.insert_clear(row, column, 2);
+            let start = self.position();
+            let end = row
+                .saturating_mul(self.columns)
+                .saturating_add(self.columns);
+            self.shift_cells(start, end, false, 2);
+        }
+        self.clear_half(row, column);
+        self.clear_half(row, column.saturating_add(2));
+        let index = self.position();
+        self.put_cell(index, character, false);
+        self.put_cell(index.saturating_add(1), ' ', true);
+        self.last_char = Some(character);
+        if column.saturating_add(2) >= self.columns {
+            self.column = self.columns.saturating_sub(1);
+            self.wrap = true;
+        } else {
+            self.column = column.saturating_add(2);
+            self.wrap = false;
+        }
+    }
+
+    fn write_wide_last(&mut self, character: char) {
+        let row = self.row;
+        let start_column = self.columns.saturating_sub(2);
+        self.clear_half(row, start_column);
+        self.clear_half(row, start_column.saturating_add(2));
+        let index = row
+            .saturating_mul(self.columns)
+            .saturating_add(start_column);
+        self.put_cell(index, character, false);
+        self.put_cell(index.saturating_add(1), ' ', true);
+        self.last_char = Some(character);
+        self.column = self.columns.saturating_sub(1);
+        self.wrap = true;
+    }
+
+    fn print_wide(&mut self, character: char) {
+        let row = self.row;
+        let column = self.column;
+        if column.saturating_add(1) >= self.columns {
+            if self.autowrap {
+                self.clear_half(row, column);
+                let index = row
+                    .saturating_mul(self.columns)
+                    .saturating_add(column);
+                self.put_cell(index, ' ', false);
+                self.wrap = false;
+                self.column = 0;
+                self.advance_row();
+                self.write_wide(character);
+            } else {
+                self.write_wide_last(character);
+            }
+        } else {
+            self.write_wide(character);
+        }
+    }
+
+    fn print_narrow_character(&mut self, character: char) {
+        if self.wrap {
+            if self.autowrap {
+                self.wrap = false;
+                self.column = 0;
+                self.advance_row();
+            } else {
+                self.print_narrow(character);
+                return;
+            }
+        }
+        self.print_narrow(character);
+    }
+
+    fn print_wide_character(&mut self, character: char) {
+        if self.columns == 1 {
+            return;
+        }
+        if self.wrap {
+            if self.autowrap {
+                self.wrap = false;
+                self.column = 0;
+                self.advance_row();
+            } else {
+                self.write_wide_last(character);
+                return;
+            }
+        }
+        self.print_wide(character);
+    }
+
+    fn print(&mut self, character: char) {
+        match width::width(character) {
+            0 => self.join(character),
+            2 => self.print_wide_character(character),
+            _ => self.print_narrow_character(character),
+        }
+    }
+
     fn apply(&mut self, action: &Action) {
         match action {
             Action::Print(character) => self.print(*character),
@@ -116,8 +356,8 @@ impl Screen {
             Action::LineFeedColumn => self.line_feed(0),
             Action::Reset => {
                 let count = self.columns.saturating_mul(self.height);
-                self.cells = vec![' '; count];
-                self.hidden = vec![' '; count];
+                self.cells = vec![Cell::blank(); count];
+                self.hidden = vec![Cell::blank(); count];
                 self.alternate = false;
                 self.region_top = 0;
                 self.region_bottom = self.height.saturating_sub(1);
@@ -210,14 +450,24 @@ impl Screen {
                 self.shift_rows(self.region_top, self.region_bottom, false, *count);
             }
             Action::InsertCells(count) => {
+                let row = self.row;
+                let column = self.column;
+                self.insert_clear(row, column, *count);
                 let start = self.position();
-                let end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
+                let end = row
+                    .saturating_mul(self.columns)
+                    .saturating_add(self.columns);
                 self.shift_cells(start, end, false, *count);
                 self.wrap = false;
             }
             Action::DeleteCells(count) => {
+                let row = self.row;
+                let column = self.column;
+                self.delete_clear(row, column, *count);
                 let start = self.position();
-                let end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
+                let end = row
+                    .saturating_mul(self.columns)
+                    .saturating_add(self.columns);
                 self.shift_cells(start, end, true, *count);
                 self.wrap = false;
             }
@@ -293,10 +543,8 @@ impl Screen {
             return;
         }
         let count = self.columns.saturating_mul(self.height);
-        let shown = self.cells.clone();
-        self.cells = self.hidden.clone();
-        self.hidden = shown;
-        self.cells = vec![' '; count];
+        std::mem::swap(&mut self.cells, &mut self.hidden);
+        self.cells = vec![Cell::blank(); count];
         self.alternate = true;
     }
 
@@ -304,9 +552,7 @@ impl Screen {
         if !self.alternate {
             return;
         }
-        let shown = self.cells.clone();
-        self.cells = self.hidden.clone();
-        self.hidden = shown;
+        std::mem::swap(&mut self.cells, &mut self.hidden);
         self.alternate = false;
     }
 
@@ -401,41 +647,6 @@ impl Screen {
         (0..times).for_each(|_| self.print(character));
     }
 
-    fn print(&mut self, character: char) {
-        if self.wrap {
-            if !self.autowrap {
-                let index = self.position();
-                self.cells.iter_mut().skip(index).take(1).for_each(|cell| {
-                    *cell = character;
-                });
-                self.last_char = Some(character);
-                return;
-            }
-            self.wrap = false;
-            self.column = 0;
-            if self.row == self.region_bottom {
-                self.shift_rows(self.region_top, self.region_bottom, true, 1);
-            } else if self.row.saturating_add(1) < self.height {
-                self.row = self.row.saturating_add(1);
-            }
-        }
-        if self.insert {
-            let start = self.position();
-            let end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
-            self.shift_cells(start, end, false, 1);
-        }
-        let index = self.row.saturating_mul(self.columns).saturating_add(self.column);
-        self.cells.iter_mut().skip(index).take(1).for_each(|cell| {
-            *cell = character;
-        });
-        self.last_char = Some(character);
-        if self.column.saturating_add(1) >= self.columns {
-            self.wrap = true;
-        } else {
-            self.column = self.column.saturating_add(1);
-        }
-    }
-
     fn move_to(&mut self, column: usize, row: usize) {
         self.column = column.min(self.columns.saturating_sub(1));
         self.row = row.min(self.height.saturating_sub(1));
@@ -459,24 +670,29 @@ impl Screen {
         let span = last.saturating_sub(first).saturating_add(1);
         let count = count.min(span);
         let cells = &self.cells;
-        let mut next: Vec<char> = Vec::new();
-        next.extend(cells.iter().take(first.saturating_mul(columns)).copied());
+        let mut next: Vec<Cell> = Vec::new();
+        next.extend(
+            cells
+                .iter()
+                .take(first.saturating_mul(columns))
+                .cloned(),
+        );
         (first..last.saturating_add(1)).for_each(|row| {
             if up {
                 let source = row.saturating_add(count);
                 if source > last {
-                    next.extend(vec![' '; columns]);
+                    next.extend(vec![Cell::blank(); columns]);
                 } else {
                     next.extend(
                         cells
                             .iter()
                             .skip(source.saturating_mul(columns))
                             .take(columns)
-                            .copied(),
+                            .cloned(),
                     );
                 }
             } else if row < first.saturating_add(count) {
-                next.extend(vec![' '; columns]);
+                next.extend(vec![Cell::blank(); columns]);
             } else {
                 let source = row.saturating_sub(count);
                 next.extend(
@@ -484,7 +700,7 @@ impl Screen {
                         .iter()
                         .skip(source.saturating_mul(columns))
                         .take(columns)
-                        .copied(),
+                        .cloned(),
                 );
             }
         });
@@ -492,7 +708,7 @@ impl Screen {
             cells
                 .iter()
                 .skip(last.saturating_add(1).saturating_mul(columns))
-                .copied(),
+                .cloned(),
         );
         self.cells = next;
     }
@@ -500,22 +716,28 @@ impl Screen {
     fn shift_cells(&mut self, start: usize, end: usize, up: bool, count: usize) {
         let span = end.saturating_sub(start);
         let count = count.min(span);
-        let old: Vec<char> = self.cells.iter().skip(start).take(span).copied().collect();
-        let mut segment: Vec<char> = Vec::new();
+        let old: Vec<Cell> = self
+            .cells
+            .iter()
+            .skip(start)
+            .take(span)
+            .cloned()
+            .collect();
+        let mut segment: Vec<Cell> = Vec::new();
         if up {
-            segment.extend(old.iter().skip(count).copied());
-            segment.extend(vec![' '; count]);
+            segment.extend(old.iter().skip(count).cloned());
+            segment.extend(vec![Cell::blank(); count]);
         } else {
-            segment.extend(vec![' '; count]);
-            segment.extend(old.iter().take(span.saturating_sub(count)).copied());
+            segment.extend(vec![Cell::blank(); count]);
+            segment.extend(old.iter().take(span.saturating_sub(count)).cloned());
         }
         self.cells
             .iter_mut()
             .skip(start)
             .take(span)
             .zip(segment.iter())
-            .for_each(|(cell, character)| {
-                *cell = *character;
+            .for_each(|(cell, source)| {
+                *cell = source.clone();
             });
     }
 
@@ -526,7 +748,9 @@ impl Screen {
             .skip(from)
             .take(count)
             .for_each(|cell| {
-                *cell = ' ';
+                cell.character = ' ';
+                cell.marks.clear();
+                cell.second = false;
             });
     }
 
@@ -534,34 +758,56 @@ impl Screen {
         let cursor = self.position();
         let end = self.cells.len();
         match mode {
-            0 => self.erase(cursor, end),
-            1 => self.erase(0, cursor.saturating_add(1)),
+            0 => {
+                self.clear_half(self.row, self.column);
+                self.erase(cursor, end);
+            }
+            1 => {
+                let after = self.column.saturating_add(1);
+                self.clear_half(self.row, after);
+                self.erase(0, cursor.saturating_add(1));
+            }
             2 | 3 => self.erase(0, end),
             _ => {}
         }
     }
 
     fn erase_row(&mut self, mode: usize) {
-        let start = self.row.saturating_mul(self.columns);
+        let row = self.row;
+        let start = row.saturating_mul(self.columns);
         let end = start.saturating_add(self.columns);
         let cursor = start.saturating_add(self.column);
         match mode {
-            0 => self.erase(cursor, end),
-            1 => self.erase(start, cursor.saturating_add(1)),
+            0 => {
+                self.clear_half(row, self.column);
+                self.erase(cursor, end);
+            }
+            1 => {
+                let after = self.column.saturating_add(1);
+                self.clear_half(row, after);
+                self.erase(start, cursor.saturating_add(1));
+            }
             2 | 3 => self.erase(start, end),
             _ => {}
         }
     }
 
     fn erase_cells(&mut self, count: usize) {
+        let row = self.row;
+        let column = self.column;
         let start = self.position();
-        let row_end = self.row.saturating_mul(self.columns).saturating_add(self.columns);
+        let row_end = row
+            .saturating_mul(self.columns)
+            .saturating_add(self.columns);
         let end = start.saturating_add(count).min(row_end);
+        self.delete_clear(row, column, count);
         self.erase(start, end);
     }
 
     fn position(&self) -> usize {
-        self.row.saturating_mul(self.columns).saturating_add(self.column)
+        self.row
+            .saturating_mul(self.columns)
+            .saturating_add(self.column)
     }
 }
 

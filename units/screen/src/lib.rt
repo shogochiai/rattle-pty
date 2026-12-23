@@ -4,4 +4,5 @@
 
 pub mod parser;
 pub mod screen;
+pub mod width;
 pub use screen::Screen;

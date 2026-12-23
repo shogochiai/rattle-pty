@@ -1,26 +1,4 @@
 # What the units of this repository promise, and the tests that show each promise. See docs/rules.md.
-[REQ_SCREEN_READ]
-title: The screen is its size, read from the top
-text: Screen::new takes columns and rows, each at least 1 (a 0 becomes 1). row gives one row's text without the blanks
-  at its end, and an empty text below the last row. rows gives all rows from the top, each without its trailing blanks.
-  cursor gives the column and the row, both from 0, starting at the top left.
-tests: t_screen::a_screen_has_its_size_rows_and_cursor, t_screen::a_row_drops_its_trailing_blanks_and_ends_below_the_last, t_screen::a_size_of_zero_is_one
-[REQ_SCREEN_UTF8]
-title: Characters are UTF-8 and each takes one cell
-text: A character cut between two feeds is put together. A byte that is no part of a valid character (a lone
-  continuation, a byte that starts nothing, a lead with a bad continuation, an overlong or surrogate form) is one
-  U+FFFD, and the byte after it is read again as the start of the next character. Each character — one, two, three or
-  four bytes — takes one cell.
-tests: t_screen::each_character_takes_one_cell, t_screen::a_cut_character_is_put_together, t_screen::what_is_no_utf8_is_replaced
-[REQ_SCREEN_CELLS]
-title: A character lands at the cursor, wraps, and scrolls
-text: A character goes where the cursor is and moves it one to the right. One in the last column leaves the cursor in
-  that column, and only the next character wraps to the start of the next row while mode 7 is on. While mode 7 is off,
-  a character replaces the one in the last column and the cursor stays there, and whether a character wraps depends
-  on mode 7 when it comes. On the region's last row a wrap moves the region's rows up one: its first row is lost and
-  an empty row comes in at its last. Below the region a wrap at the screen's last row goes to the start of that same
-  row.
-tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up, t_screen::the_last_column_wraps_only_while_mode_seven_is_on
 [REQ_SCREEN_CONTROLS]
 title: Backspace, tab, return, line feed and the others
 text: Backspace moves one left but not past the first column. Tab moves to the next column that 8 divides, but not past
@@ -28,7 +6,6 @@ text: Backspace moves one left but not past the first column. Tab moves to the n
   region's last row they scroll the region's rows up one, and below the region the cursor stops at the screen's last
   row. A move after a character in the last column means no wrap is due any more. Other control characters do nothing.
 tests: t_screen::backspace_tab_and_carriage_return_move, t_screen::line_feed_vertical_tab_and_form_feed_move_down, t_screen::a_move_cancels_a_wrap, t_screen::other_controls_do_nothing
-
 [REQ_SCREEN_REGION]
 title: The scrolling region and the cursor at its edges
 text: ESC [ FIRST ; LAST r makes rows FIRST to LAST the region that scrolls, and moves the cursor to the top left of
@@ -40,7 +17,6 @@ text: ESC [ FIRST ; LAST r makes rows FIRST to LAST the region that scrolls, and
   the cursor stops at the screen's last row, and a wrap there goes to the start of that same row; above the region
   ESC M stops at the screen's first row.
 tests: t_screen::the_region_is_the_whole_screen_and_esc_c_restores_it, t_screen::r_sets_the_region_and_homes_the_cursor, t_screen::first_not_above_last_does_nothing, t_screen::the_region_scrolls_only_its_rows, t_screen::below_the_region_the_cursor_stops_at_the_last_row
-
 [REQ_SCREEN_ROWS]
 title: CSI inserts, deletes and scrolls rows
 text: ESC [ n L inserts n empty rows at the cursor's row, moving that row and the rows below it in the region down and
@@ -51,7 +27,6 @@ text: ESC [ n L inserts n empty rows at the cursor's row, moving that row and th
   cursor and any wrap due stay as they were. An absent or 0 n counts as 1, and an n larger than the region counts as
   the whole region.
 tests: t_screen::l_inserts_rows_within_the_region, t_screen::m_deletes_rows_within_the_region, t_screen::s_and_t_scroll_the_region
-
 [REQ_SCREEN_SHIFT]
 title: CSI inserts and deletes cells in a row
 text: ESC [ n @ inserts n empty cells at the cursor, moving the rest of the row right and losing what is pushed past
@@ -59,7 +34,6 @@ text: ESC [ n @ inserts n empty cells at the cursor, moving the rest of the row 
   cells in at its end. Both work on any row, in the region or not, leave the cursor where it is, and clear any wrap
   due. An absent or 0 n counts as 1, and an n larger than the rest of the row counts as the rest of the row.
 tests: t_screen::at_inserts_cells, t_screen::p_deletes_cells
-
 [REQ_SCREEN_REPEAT]
 title: CSI repeats the last character written
 text: ESC [ n b writes the last character that was written n more times, as if the program had sent it again, with the
@@ -106,16 +80,6 @@ text: The cursor's place is its column, its row and whether a wrap is due. ESC 7
   kept. The normal screen and the alternate screen each keep a place of its own. ESC [ ? u, ESC [ > 1 u, ESC [ < u
   and ESC [ ? 1 s do nothing.
 tests: t_screen::esc_seven_and_s_keep_and_esc_eight_and_u_bring_back, t_screen::each_screen_keeps_its_own_place, t_screen::the_other_save_and_restore_sequences_do_nothing
-[REQ_SCREEN_MODES]
-title: Modes turn on and off with CSI
-text: ESC [ ? n h turns mode n on and ESC [ ? n l turns it off; several numbers are done in their order, and a
-  number not named here does nothing. Mode 7 starts on and decides whether a character after one in the last column
-  wraps; while it is off the character replaces the one in the last column and the cursor stays there, and what
-  counts is the mode when that next character comes. Mode 2004 starts off and decides whether a paste is to be
-  marked, which is_paste_marked says. Modes 47, 1047 and 1049 choose the screens as REQ_SCREEN_ALTERNATE says. ESC [ 4
-  h turns insert mode on and ESC [ 4 l turns it off, with no ?; it starts off, and while it is on a character pushes
-  the rest of its row right by one cell before it is written, and what is pushed over the last column is lost.
-tests: t_screen::modes_turn_on_and_off_in_their_order, t_screen::is_paste_marked_says_mode_2004, t_screen::insert_mode_four_pushes_the_row
 [REQ_SCREEN_ALTERNATE]
 title: The alternate screen
 text: There are two screens of the same size, the normal one and the alternate one; row and rows read the screen that
@@ -145,13 +109,11 @@ text: ESC c makes everything as it was at the start: both screens are empty, the
   and forgets the kept place of the screen that is shown; the rows, the cursor's place and which screen is shown stay
   as they are.
 tests: t_screen::esc_c_resets, t_screen::bang_p_puts_the_region_and_modes_back
-
 [REQ_RULES_ROWS]
 title: The last rows that aren't blank
 text: last_rows gives the last rows that aren't blank, at most most of them, in their order from the top. Blank rows
   are left out, a most of zero gives none, and asking for more rows than there are gives all of them.
 tests: t_rules::last_rows_takes_the_last_nonblank_rows
-
 [REQ_RULES_WORKING]
 title: The program is at work
 text: is_working is true when one of the last four nonblank rows contains "esc to interrupt" or "esc interrupt", or
@@ -161,26 +123,22 @@ text: is_working is true when one of the last four nonblank rows contains "esc t
   ends or goes on with ( or with a space and (. An indented row does not count, and without two such border rows there
   is no box and this sign is missing.
 tests: t_rules::working_needs_an_interrupt_hint_near_the_bottom, t_rules::working_needs_a_state_row_above_the_box
-
 [REQ_RULES_LAST_WORD]
 title: The last word and the end of the turn
 text: ends counts the rows that are the word alone, with surrounding spaces ignored and a leading ⏺, ● or • and a space
   also ignored; the word in the middle of a row does not count. is_over is false while the program works, false when
   seen_at is absent, and otherwise true only once settle milliseconds have passed since seen_at.
 tests: t_rules::ends_counts_the_word_alone, t_rules::over_needs_the_time_and_no_work
-
 [REQ_RULES_MOVED]
 title: A screen moved
 text: has_moved is true when the two screens differ in a character other than blanks, digits and the star characters
   ·✢✳✶✻✽*, and false when only those change or the screens are the same.
 tests: t_rules::moved_ignores_blanks_digits_and_stars
-
 [REQ_RULES_DIALOG]
 title: The dialog that is up
 text: dialog finds the dialog whose shows text is part of one of the last twenty nonblank rows, and of several it gives
   the one in the lowest row. It gives None when no dialog matches or there are none.
 tests: t_rules::dialog_is_the_lowest_recent_match
-
 [REQ_RULES_CHOICE]
 title: The next step in a menu
 text: choice compares the last row containing the marker ❯ and the last row containing the label. It gives Confirm
@@ -188,21 +146,18 @@ text: choice compares the last row containing the marker ❯ and the last row co
   confirms a row that is not the label. After ten moves a move is Refuse instead, and after six waits a Wait is Refuse
   instead, with a reason that names the label and the marked row when there is one.
 tests: t_rules::choice_moves_to_the_label, t_rules::choice_refuses_after_its_limits
-
 [REQ_RULES_USAGE]
 title: The question about usage
 text: usage_choice looks among the last twenty nonblank rows for one row containing both "Switch to" and "and continue"
   and a different row containing "Continue with", and gives both without surrounding blanks. It gives None when either
   row is missing or outside the last twenty.
 tests: t_rules::usage_choice_reads_two_recent_rows
-
 [REQ_RULES_PASTE_AGAIN]
 title: Pasting a swallowed prompt again
 text: has_to_paste_again is false when the paste is taken or when times has reached most. When a dialog was answered
   later than pasted_at, the prompt is due 4000 ms after that answer; otherwise it is due after milliseconds after
   pasted_at. It is true once the due time has been reached.
 tests: t_rules::paste_again_waits_for_the_deadline
-
 [REQ_RULES_PASTE]
 title: A text made safe to paste
 text: one_line turns line feeds, U+2028, U+2029 and other control characters from U+0000 to U+001F and U+007F to
@@ -210,10 +165,73 @@ text: one_line turns line feeds, U+2028, U+2029 and other control characters fro
   U+2069 and U+FEFF. pasted gives the bytes of one_line(text), with b"\x1b[200~" before and b"\x1b[201~" after them when
   is_marked is true.
 tests: t_rules::one_line_replaces_or_drops_characters, t_rules::pasted_wraps_the_bytes_when_marked
-
 [REQ_RULES_NAMES]
 title: The names kept for a child program
 text: child_names keeps the NAME=VALUE entries in their order when the name does not begin with CLAUDE, and also keeps
   CLAUDE_CONFIG_DIR, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_USE_VERTEX and CLAUDE_CODE_OAUTH_TOKEN. Other names beginning
   with CLAUDE are dropped.
 tests: t_rules::child_names_drops_claude_marks_but_keeps_exceptions
+[REQ_SCREEN_WIDTH]
+title: Character widths in cells
+text: The public function width(character: char) -> u8 gives how many cells a character takes. Up to U+1FFFF, 2064
+  characters take no cell, 75159 take one and 51801 take two. It gives one for A, é, U+00AD, ─, ❯, ⏵, U+FF9E and
+  U+1F1E6; two for あ, 漢, 한, Ａ, U+3000, U+1F600, U+2705 and U+2FFFD; and none for U+0301, U+200B, U+200D,
+  U+FE0F, U+1160 and U+E0001.
+tests: t_screen::width_of_characters
+[REQ_SCREEN_WIDE]
+title: A wide character takes two cells
+text: A wide character goes into the cell where the cursor is and the one to its right, and moves the cursor two to
+  the right. If it fills the last column, the cursor stays in that column and a wrap is due. If only the last column
+  is left for it, that cell becomes blank and the character goes to the start of the next row. While mode 7 is off,
+  it goes into the row's last two cells instead, and the cursor stays in the last column. On a screen of one column a
+  wide character is left out. While mode 4 is on, a character pushes the rest of its row by as many cells as it takes.
+tests: t_screen::a_wide_character_takes_two_cells, t_screen::mode_seven_and_a_wide_character, t_screen::insert_mode_four_pushes_the_row, t_screen::insert_mode_four_pushes_a_wide_character
+[REQ_SCREEN_MARKS]
+title: Characters without width join the one before
+text: A character without width is joined to the one in the cell to the left of the cursor or, if a wrap is due, to
+  the one in the cursor's own cell. If that cell is the second half of a wide character, it is joined to this wide
+  one. A blank cell counts as a space, and it is joined to that, too. In the first column, with no wrap due, it is
+  lost. The cursor stays where it is, and a wrap that is due stays due. No more than 8 are joined to one character,
+  and further ones are lost.
+tests: t_screen::marks_join_the_character_before
+[REQ_SCREEN_HALVES]
+title: A wide character is never left as a half
+text: A wide character is never left as a half. If one of its two cells is written over, erased with J, K or X, or
+  taken out with P, or if @, P, the mode 4 or the edge of the screen would part the two, what is left of it becomes
+  blank.
+tests: t_screen::halves_are_blanked_by_erasing, t_screen::halves_are_blanked_by_shifting, t_screen::halves_are_blanked_by_writing_and_edges
+[REQ_SCREEN_READ]
+title: The screen is its size, read from the top
+text: Screen::new takes columns and rows, each at least 1 (a 0 becomes 1). row gives one row's text without the blanks
+  at its end, and an empty text below the last row; a wide character is given once, and each character is followed by
+  what was joined to it. rows gives all rows from the top, each without its trailing blanks. cursor gives the column and
+  the row, both from 0, starting at the top left, and counts cells.
+tests: t_screen::a_screen_has_its_size_rows_and_cursor, t_screen::a_row_drops_its_trailing_blanks_and_ends_below_the_last, t_screen::a_size_of_zero_is_one, t_screen::a_row_keeps_a_wide_character_once_with_its_marks
+[REQ_SCREEN_UTF8]
+title: Characters are UTF-8 and take their widths
+text: A character cut between two feeds is put together. A byte that is no part of a valid character (a lone
+  continuation, a byte that starts nothing, a lead with a bad continuation, an overlong or surrogate form) is one
+  U+FFFD, and the byte after it is read again as the start of the next character. Each character takes its width in
+  cells: one for a narrow character and two for a wide one.
+tests: t_screen::each_character_takes_its_width, t_screen::a_cut_character_is_put_together, t_screen::what_is_no_utf8_is_replaced
+[REQ_SCREEN_CELLS]
+title: A character lands at the cursor, wraps, and scrolls
+text: A character goes where the cursor is and moves it to the right by its width, one cell for a narrow character and
+  two for a wide one. One that fills the last column leaves the cursor in that column, and only the next character
+  wraps to the start of the next row while mode 7 is on. While mode 7 is off, a character replaces the one in the last
+  column and the cursor stays there, and whether a character wraps depends on mode 7 when it comes. On the region's
+  last row a wrap moves the region's rows up one: its first row is lost and an empty row comes in at its last. Below
+  the region a wrap at the screen's last row goes to the start of that same row.
+tests: t_screen::a_character_goes_where_the_cursor_is, t_screen::a_wide_character_takes_two_cells, t_screen::the_last_column_wraps_only_on_the_next_character, t_screen::the_last_row_scrolls_up, t_screen::the_last_column_wraps_only_while_mode_seven_is_on
+[REQ_SCREEN_MODES]
+title: Modes turn on and off with CSI
+text: ESC [ ? n h turns mode n on and ESC [ ? n l turns it off; several numbers are done in their order, and a
+  number not named here does nothing. Mode 7 starts on and decides whether a character after one in the last column
+  wraps; while it is off the character replaces the one in the last column and the cursor stays there, and what
+  counts is the mode when that next character comes. While mode 7 is off, a wide character at the last column goes
+  into the row's last two cells and the cursor stays in the last column. Mode 2004 starts off and decides whether a
+  paste is to be marked, which is_paste_marked says. Modes 47, 1047 and 1049 choose the screens as
+  REQ_SCREEN_ALTERNATE says. ESC [ 4 h turns insert mode on and ESC [ 4 l turns it off, with no ?; it starts off, and
+  while it is on a character pushes the rest of its row right by as many cells as it takes, one for a narrow character
+  and two for a wide one, before it is written, and what is pushed over the last column is lost.
+tests: t_screen::modes_turn_on_and_off_in_their_order, t_screen::is_paste_marked_says_mode_2004, t_screen::insert_mode_four_pushes_the_row, t_screen::mode_seven_and_a_wide_character, t_screen::insert_mode_four_pushes_a_wide_character
