@@ -1,0 +1,6 @@
+//! A coding agent's command line as a machine that is told what happens and says what to write.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod turn;
+pub use turn::{Act, Settings, Told, Turn};

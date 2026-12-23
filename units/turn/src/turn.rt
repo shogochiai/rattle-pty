@@ -1,0 +1,447 @@
+//! One session with a coding agent's command line, from its start to its answer.
+
+use screen::Screen;
+use rules::{Answer, Dialog, Paste, Step};
+
+/// The texts and times that shape one session.
+pub struct Settings {
+    pub ready: Vec<String>,
+    pub dialogs: Vec<Dialog>,
+    pub last_word: String,
+    pub reminder: String,
+    pub settle: u64,
+    pub quiet: u64,
+    pub start_within: u64,
+    pub answer_within: u64,
+    pub paste_after: u64,
+    pub most_pastes: u32,
+    pub most_reminders: u32,
+}
+
+/// What the session is told happened.
+pub enum Told {
+    Tick,
+    Changed,
+    Ended(String),
+}
+
+/// What the session asks to be done.
+pub enum Act {
+    Write(Vec<u8>),
+    Done,
+    Failed(String),
+}
+
+enum OfferedAnswer {
+    Keys(String),
+    Choose(String),
+}
+
+/// A session that remembers what it has waited for and what it has written.
+pub struct Turn {
+    settings: Settings,
+    prompt: String,
+    started_at: u64,
+    finished: bool,
+    ready_since: Option<u64>,
+    ready: bool,
+    pasted_once: bool,
+    first_paste_at: Option<u64>,
+    paste_taken: bool,
+    pasted_at: u64,
+    paste_times: u32,
+    answered_at: Option<u64>,
+    pending_enter: Option<u64>,
+    enter_written: bool,
+    last_word_base: usize,
+    word_since: Option<u64>,
+    dialog_shows: Option<String>,
+    dialog_due: u64,
+    dialog_moves: u32,
+    dialog_waits: u32,
+    dialog_answered: bool,
+    reminders_sent: u32,
+    quiet_since: u64,
+    previous_rows: Option<Vec<String>>,
+    changed_at: Option<u64>,
+}
+
+impl Turn {
+    /// A session with these settings and prompt, started at this time.
+    pub fn new(settings: Settings, prompt: &str, now: u64) -> Turn {
+        Turn {
+            settings,
+            prompt: prompt.to_string(),
+            started_at: now,
+            finished: false,
+            ready_since: None,
+            ready: false,
+            pasted_once: false,
+            first_paste_at: None,
+            paste_taken: false,
+            pasted_at: now,
+            paste_times: 0,
+            answered_at: None,
+            pending_enter: None,
+            enter_written: false,
+            last_word_base: 0,
+            word_since: None,
+            dialog_shows: None,
+            dialog_due: 0,
+            dialog_moves: 0,
+            dialog_waits: 0,
+            dialog_answered: false,
+            reminders_sent: 0,
+            quiet_since: now,
+            previous_rows: None,
+            changed_at: None,
+        }
+    }
+
+    /// Takes what is told and gives the one act to do now, if any.
+    pub fn tell(&mut self, told: Told, screen: &Screen, now: u64) -> Option<Act> {
+        if self.finished {
+            return None;
+        }
+        match &told {
+            Told::Tick => self.on_tick(screen, now),
+            Told::Changed => {
+                self.changed_at = Some(now);
+                None
+            }
+            Told::Ended(reason) => {
+                let rows = screen.rows();
+                let sentence = format!("the program ended before the turn was over: {reason}");
+                self.fail(sentence, &rows)
+            }
+        }
+    }
+
+    fn on_tick(&mut self, screen: &Screen, now: u64) -> Option<Act> {
+        let rows = screen.rows();
+        let working = rules::is_working(&rows);
+        let changed_at = self.changed_at.take();
+        let changed_now = changed_at.is_some();
+        let moved = self.take_moved(&rows);
+        let offer = offered_dialog(&self.settings.dialogs, &rows, working);
+        self.step_ready(&rows, offer.is_none(), now);
+        self.step_taken(working, changed_now);
+        let count = rules::ends(&rows, &self.settings.last_word);
+        let word_present = self.update_word(count, now);
+        let over = rules::is_over(self.word_since, now, self.settings.settle, working);
+        let quiet_now = is_quiet_now(working, changed_now, moved);
+        self.update_quiet(working, moved, changed_at, now);
+
+        if let Some(sentence) = self.usage_failure(&rows, working) {
+            return self.fail(sentence, &rows);
+        }
+        if over {
+            return self.complete();
+        }
+        if let Some(sentence) = self.limit_failure(now) {
+            return self.fail(sentence, &rows);
+        }
+        if word_present {
+            return None;
+        }
+        if let Some(offered) = offer {
+            return self.answer_dialog(offered.0, offered.1, &rows, now);
+        }
+        self.dialog_shows = None;
+        if let Some(due) = self.pending_enter {
+            if now < due {
+                return None;
+            }
+            self.pending_enter = None;
+            self.enter_written = true;
+            self.last_word_base = count;
+            self.quiet_since = now;
+            return Some(Act::Write(b"\r".to_vec()));
+        }
+        if !self.ready {
+            return None;
+        }
+        if !self.pasted_once {
+            return self.do_first_paste(screen, now);
+        }
+        if !self.paste_taken {
+            return self.handle_swallowed(screen, &rows, now, quiet_now);
+        }
+        self.remind(screen, &rows, now, quiet_now)
+    }
+
+    fn step_ready(&mut self, rows: &[String], no_dialog: bool, now: u64) {
+        if !self.ready {
+            self.update_ready(rows, no_dialog, now);
+        }
+    }
+
+    fn step_taken(&mut self, working: bool, changed_now: bool) {
+        if self.pasted_once {
+            if working || changed_now {
+                self.paste_taken = true;
+            }
+        }
+    }
+
+    fn update_word(&mut self, count: usize, now: u64) -> bool {
+        if self.enter_written && count > self.last_word_base {
+            if self.word_since.is_none() {
+                self.word_since = Some(now);
+            }
+            true
+        } else {
+            self.word_since = None;
+            false
+        }
+    }
+
+    fn update_quiet(&mut self, working: bool, moved: bool, changed_at: Option<u64>, now: u64) {
+        if working || moved {
+            self.quiet_since = now;
+            return;
+        }
+        if let Some(at) = changed_at {
+            self.quiet_since = at;
+        }
+    }
+
+    fn usage_failure(&self, rows: &[String], working: bool) -> Option<String> {
+        if working {
+            return None;
+        }
+        let usage = rules::usage_choice(rows);
+        match &usage {
+            Some((first, second)) => Some(format!("the plan's usage ran out: {first}; {second}")),
+            None => None,
+        }
+    }
+
+    fn limit_failure(&self, now: u64) -> Option<String> {
+        if !self.ready {
+            if now >= self.started_at.saturating_add(self.settings.start_within) {
+                return Some(format!("the program was not ready within {} ms", self.settings.start_within));
+            }
+            return None;
+        }
+        if let Some(first_paste) = self.first_paste_at {
+            if now >= first_paste.saturating_add(self.settings.answer_within) {
+                return Some(format!(
+                    "the answer did not come within {} ms after the first paste",
+                    self.settings.answer_within
+                ));
+            }
+        }
+        None
+    }
+
+    fn handle_swallowed(
+        &mut self,
+        screen: &Screen,
+        rows: &[String],
+        now: u64,
+        quiet_now: bool,
+    ) -> Option<Act> {
+        let paste = Paste {
+            is_taken: self.paste_taken,
+            pasted_at: self.pasted_at,
+            times: self.paste_times,
+            answered_at: self.answered_at,
+            after: self.settings.paste_after,
+            most: self.settings.most_pastes,
+        };
+        if rules::has_to_paste_again(&paste, now) {
+            return self.do_paste_again(screen, now);
+        }
+        if self.paste_times >= self.settings.most_pastes && self.is_quiet(now, quiet_now) {
+            let sentence = format!(
+                "the prompt was not taken after {} pastes; the program was quiet for {} ms",
+                self.paste_times, self.settings.quiet
+            );
+            return self.fail(sentence, rows);
+        }
+        None
+    }
+
+    fn take_moved(&mut self, rows: &[String]) -> bool {
+        let moved = match &self.previous_rows {
+            Some(previous) => rules::has_moved(previous, rows),
+            None => false,
+        };
+        self.previous_rows = Some(rows.to_vec());
+        moved
+    }
+
+    fn update_ready(&mut self, rows: &[String], no_dialog: bool, now: u64) {
+        if !shows_ready(rows, &self.settings.ready) {
+            self.ready_since = None;
+            return;
+        }
+        if !no_dialog {
+            self.ready_since = None;
+            return;
+        }
+        let since = match self.ready_since {
+            Some(since) => since,
+            None => {
+                self.ready_since = Some(now);
+                return;
+            }
+        };
+        if now >= since.saturating_add(1000) {
+            self.ready = true;
+        }
+    }
+
+    fn answer_dialog(&mut self, shows: String, answer: OfferedAnswer, rows: &[String], now: u64) -> Option<Act> {
+        self.pending_enter = None;
+        match self.dialog_shows.clone() {
+            Some(current) => {
+                if current.as_str() != shows.as_str() {
+                    self.begin_dialog(&shows, now);
+                    return None;
+                }
+            }
+            None => {
+                self.begin_dialog(&shows, now);
+                return None;
+            }
+        }
+        if now < self.dialog_due {
+            return None;
+        }
+        if self.dialog_answered {
+            return None;
+        }
+        match &answer {
+            OfferedAnswer::Keys(text) => {
+                let bytes = text.as_bytes().to_vec();
+                self.dialog_answered = true;
+                self.answered_at = Some(now);
+                Some(Act::Write(bytes))
+            }
+            OfferedAnswer::Choose(label) => self.answer_choice(label, rows, now),
+        }
+    }
+
+    fn begin_dialog(&mut self, shows: &str, now: u64) {
+        self.dialog_shows = Some(shows.to_string());
+        self.dialog_due = now.saturating_add(500);
+        self.dialog_moves = 0;
+        self.dialog_waits = 0;
+        self.dialog_answered = false;
+    }
+
+    fn answer_choice(&mut self, label: &str, rows: &[String], now: u64) -> Option<Act> {
+        let step = rules::choice(rows, label, self.dialog_moves, self.dialog_waits);
+        match &step {
+            Step::Confirm => {
+                self.dialog_answered = true;
+                self.answered_at = Some(now);
+                Some(Act::Write(b"\r".to_vec()))
+            }
+            Step::Up => {
+                self.dialog_moves = self.dialog_moves.saturating_add(1);
+                self.dialog_due = now.saturating_add(400);
+                Some(Act::Write(b"\x1b[A".to_vec()))
+            }
+            Step::Down => {
+                self.dialog_moves = self.dialog_moves.saturating_add(1);
+                self.dialog_due = now.saturating_add(400);
+                Some(Act::Write(b"\x1b[B".to_vec()))
+            }
+            Step::Wait => {
+                self.dialog_waits = self.dialog_waits.saturating_add(1);
+                self.dialog_due = now.saturating_add(400);
+                None
+            }
+            Step::Refuse(reason) => {
+                let sentence = format!("the dialog could not be answered: {reason}");
+                self.fail(sentence, rows)
+            }
+        }
+    }
+
+    fn do_first_paste(&mut self, screen: &Screen, now: u64) -> Option<Act> {
+        let bytes = rules::pasted(&self.prompt, screen.is_paste_marked());
+        self.pasted_once = true;
+        self.first_paste_at = Some(now);
+        self.pasted_at = now;
+        self.paste_times = 0;
+        self.pending_enter = Some(now.saturating_add(1000));
+        self.quiet_since = now;
+        Some(Act::Write(bytes))
+    }
+
+    fn do_paste_again(&mut self, screen: &Screen, now: u64) -> Option<Act> {
+        let bytes = rules::pasted(&self.prompt, screen.is_paste_marked());
+        self.pasted_at = now;
+        self.paste_times = self.paste_times.saturating_add(1);
+        self.pending_enter = Some(now.saturating_add(1000));
+        self.quiet_since = now;
+        Some(Act::Write(bytes))
+    }
+
+    fn is_quiet(&self, now: u64, quiet_now: bool) -> bool {
+        if !quiet_now {
+            return false;
+        }
+        now >= self.quiet_since.saturating_add(self.settings.quiet)
+    }
+
+    fn remind(&mut self, screen: &Screen, rows: &[String], now: u64, quiet_now: bool) -> Option<Act> {
+        if !self.is_quiet(now, quiet_now) {
+            return None;
+        }
+        if self.reminders_sent < self.settings.most_reminders {
+            let bytes = rules::pasted(&self.settings.reminder, screen.is_paste_marked());
+            self.reminders_sent = self.reminders_sent.saturating_add(1);
+            self.pending_enter = Some(now.saturating_add(1000));
+            self.quiet_since = now;
+            return Some(Act::Write(bytes));
+        }
+        self.complete()
+    }
+
+    fn complete(&mut self) -> Option<Act> {
+        self.finished = true;
+        Some(Act::Done)
+    }
+
+    fn fail(&mut self, sentence: String, rows: &[String]) -> Option<Act> {
+        self.finished = true;
+        let kept = rules::last_rows(rows, 30);
+        let mut message = sentence;
+        for row in kept.iter() {
+            message.push('\n');
+            message.push_str(row.as_str());
+        }
+        Some(Act::Failed(message))
+    }
+}
+
+fn shows_ready(rows: &[String], ready: &[String]) -> bool {
+    rows.iter().any(|row| ready.iter().any(|text| row.contains(text.as_str())))
+}
+
+fn is_quiet_now(working: bool, changed_now: bool, moved: bool) -> bool {
+    !working && !changed_now && !moved
+}
+
+fn offered_dialog(dialogs: &[Dialog], rows: &[String], working: bool) -> Option<(String, OfferedAnswer)> {
+    if working {
+        return None;
+    }
+    match rules::dialog(dialogs, rows) {
+        Some(dialog) => Some(offered_from(dialog)),
+        None => None,
+    }
+}
+
+fn offered_from(dialog: &Dialog) -> (String, OfferedAnswer) {
+    let answer = match &dialog.answer {
+        Answer::Keys(text) => OfferedAnswer::Keys(text.clone()),
+        Answer::Choose(label) => OfferedAnswer::Choose(label.clone()),
+    };
+    (dialog.shows.clone(), answer)
+}
