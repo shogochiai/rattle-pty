@@ -1,0 +1,9 @@
+//! What a coding agent's command line shows on its screen, and what to write for it.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod rules;
+pub use rules::{
+    child_names, choice, dialog, ends, has_moved, has_to_paste_again, is_over, is_working, last_rows, one_line,
+    pasted, usage_choice, Answer, Dialog, Paste, Step,
+};

@@ -145,3 +145,75 @@ text: ESC c makes everything as it was at the start: both screens are empty, the
   and forgets the kept place of the screen that is shown; the rows, the cursor's place and which screen is shown stay
   as they are.
 tests: t_screen::esc_c_resets, t_screen::bang_p_puts_the_region_and_modes_back
+
+[REQ_RULES_ROWS]
+title: The last rows that aren't blank
+text: last_rows gives the last rows that aren't blank, at most most of them, in their order from the top. Blank rows
+  are left out, a most of zero gives none, and asking for more rows than there are gives all of them.
+tests: t_rules::last_rows_takes_the_last_nonblank_rows
+
+[REQ_RULES_WORKING]
+title: The program is at work
+text: is_working is true when one of the last four nonblank rows contains "esc to interrupt" or "esc interrupt", or
+  when a state row among the three nearest nonblank rows above the input box says so. The input box lies between the
+  last two rows that begin, after any spaces, with at least ten `─` or `━`. A state row begins in its first column with
+  one of ·✢✳✶✻✽*, then a space, then one to forty characters that are none of …, ( or ), then …, after which the row
+  ends or goes on with ( or with a space and (. An indented row does not count, and without two such border rows there
+  is no box and this sign is missing.
+tests: t_rules::working_needs_an_interrupt_hint_near_the_bottom, t_rules::working_needs_a_state_row_above_the_box
+
+[REQ_RULES_LAST_WORD]
+title: The last word and the end of the turn
+text: ends counts the rows that are the word alone, with surrounding spaces ignored and a leading ⏺, ● or • and a space
+  also ignored; the word in the middle of a row does not count. is_over is false while the program works, false when
+  seen_at is absent, and otherwise true only once settle milliseconds have passed since seen_at.
+tests: t_rules::ends_counts_the_word_alone, t_rules::over_needs_the_time_and_no_work
+
+[REQ_RULES_MOVED]
+title: A screen moved
+text: has_moved is true when the two screens differ in a character other than blanks, digits and the star characters
+  ·✢✳✶✻✽*, and false when only those change or the screens are the same.
+tests: t_rules::moved_ignores_blanks_digits_and_stars
+
+[REQ_RULES_DIALOG]
+title: The dialog that is up
+text: dialog finds the dialog whose shows text is part of one of the last twenty nonblank rows, and of several it gives
+  the one in the lowest row. It gives None when no dialog matches or there are none.
+tests: t_rules::dialog_is_the_lowest_recent_match
+
+[REQ_RULES_CHOICE]
+title: The next step in a menu
+text: choice compares the last row containing the marker ❯ and the last row containing the label. It gives Confirm
+  when they are the same row, Down or Up when the label is below or above, and Wait when either is missing. It never
+  confirms a row that is not the label. After ten moves a move is Refuse instead, and after six waits a Wait is Refuse
+  instead, with a reason that names the label and the marked row when there is one.
+tests: t_rules::choice_moves_to_the_label, t_rules::choice_refuses_after_its_limits
+
+[REQ_RULES_USAGE]
+title: The question about usage
+text: usage_choice looks among the last twenty nonblank rows for one row containing both "Switch to" and "and continue"
+  and a different row containing "Continue with", and gives both without surrounding blanks. It gives None when either
+  row is missing or outside the last twenty.
+tests: t_rules::usage_choice_reads_two_recent_rows
+
+[REQ_RULES_PASTE_AGAIN]
+title: Pasting a swallowed prompt again
+text: has_to_paste_again is false when the paste is taken or when times has reached most. When a dialog was answered
+  later than pasted_at, the prompt is due 4000 ms after that answer; otherwise it is due after milliseconds after
+  pasted_at. It is true once the due time has been reached.
+tests: t_rules::paste_again_waits_for_the_deadline
+
+[REQ_RULES_PASTE]
+title: A text made safe to paste
+text: one_line turns line feeds, U+2028, U+2029 and other control characters from U+0000 to U+001F and U+007F to
+  U+009F into spaces except for the tab, and drops U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to
+  U+2069 and U+FEFF. pasted gives the bytes of one_line(text), with b"\x1b[200~" before and b"\x1b[201~" after them when
+  is_marked is true.
+tests: t_rules::one_line_replaces_or_drops_characters, t_rules::pasted_wraps_the_bytes_when_marked
+
+[REQ_RULES_NAMES]
+title: The names kept for a child program
+text: child_names keeps the NAME=VALUE entries in their order when the name does not begin with CLAUDE, and also keeps
+  CLAUDE_CONFIG_DIR, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_USE_VERTEX and CLAUDE_CODE_OAUTH_TOKEN. Other names beginning
+  with CLAUDE are dropped.
+tests: t_rules::child_names_drops_claude_marks_but_keeps_exceptions

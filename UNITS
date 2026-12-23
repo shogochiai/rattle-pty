@@ -1,3 +1,6 @@
 # KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
 lib screen
 test t_screen screen
+
+lib rules
+test t_rules rules

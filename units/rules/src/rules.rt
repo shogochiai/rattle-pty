@@ -1,0 +1,365 @@
+//! Rules over the rows of a coding agent's screen: what is working, what is a dialog, what to paste, and when.
+
+/// What a dialog answers with: keys typed or a choice chosen.
+pub enum Answer {
+    Keys(String),
+    Choose(String),
+}
+
+/// A dialog's visible text and the answer that belongs to it.
+pub struct Dialog {
+    pub shows: String,
+    pub answer: Answer,
+}
+
+/// What to do next at a menu.
+pub enum Step {
+    Confirm,
+    Up,
+    Down,
+    Wait,
+    Refuse(String),
+}
+
+/// How often a prompt was pasted and when the program answered, for deciding whether to paste again.
+pub struct Paste {
+    pub is_taken: bool,
+    pub pasted_at: u64,
+    pub times: u32,
+    pub answered_at: Option<u64>,
+    pub after: u64,
+    pub most: u32,
+}
+
+/// The last nonblank rows, at most `most` of them, kept from the top.
+pub fn last_rows(rows: &[String], most: usize) -> Vec<String> {
+    let kept: Vec<&String> = rows.iter().filter(|row| !row.trim().is_empty()).collect();
+    let start = kept.len().saturating_sub(most);
+    kept.iter().skip(start).map(|row| (*row).to_string()).collect()
+}
+
+/// Whether the program is at work now: an interrupt hint near the bottom or a working state row above its box.
+pub fn is_working(rows: &[String]) -> bool {
+    if has_escape(rows) {
+        return true;
+    }
+    has_state(rows)
+}
+
+/// Whether one of the last four nonblank rows contains an interrupt hint.
+fn has_escape(rows: &[String]) -> bool {
+    last_rows(rows, 4).iter().any(|row| has_interrupt(row))
+}
+
+/// Whether a row contains either interrupt hint.
+fn has_interrupt(row: &str) -> bool {
+    row.contains("esc to interrupt") || row.contains("esc interrupt")
+}
+
+/// Whether a status row above the input box says that the program is working.
+fn has_state(rows: &[String]) -> bool {
+    let borders: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| has_border(row))
+        .map(|(index, _)| index)
+        .collect();
+    if borders.len() < 2 {
+        return false;
+    }
+    let box_top = borders
+        .get(borders.len().saturating_sub(2))
+        .copied()
+        .unwrap_or(0);
+    let above: Vec<&String> = rows
+        .iter()
+        .take(box_top)
+        .filter(|row| !row.trim().is_empty())
+        .collect();
+    let start = above.len().saturating_sub(3);
+    above.iter().skip(start).any(|row| is_state_row(row))
+}
+
+/// Whether a row starts, after spaces, with a long enough horizontal border.
+fn has_border(row: &str) -> bool {
+    let count = row
+        .trim_start_matches(' ')
+        .chars()
+        .take_while(|character| *character == '─' || *character == '━')
+        .count();
+    count >= 10
+}
+
+/// Whether a row is a working state row in its first column, not an indented answer line.
+fn is_state_row(row: &str) -> bool {
+    let mut characters = row.chars();
+    let marker = match characters.next() {
+        Some(character) => character,
+        None => return false,
+    };
+    if !"·✢✳✶✻✽*".contains(marker) || characters.next() != Some(' ') {
+        return false;
+    }
+    let (before, after) = match characters.as_str().split_once('…') {
+        Some(parts) => parts,
+        None => return false,
+    };
+    state_body_ok(before) && state_after_ok(after)
+}
+
+/// Whether the text before the ellipsis is one to forty ordinary characters.
+fn state_body_ok(before: &str) -> bool {
+    let count = before.chars().count();
+    count >= 1 && count <= 40 && !before.contains('(') && !before.contains(')')
+}
+
+/// Whether what follows the ellipsis ends the row or opens a parenthesized note.
+fn state_after_ok(after: &str) -> bool {
+    after.is_empty() || after.starts_with('(') || after.starts_with(" (")
+}
+
+/// How many rows hold this word alone, allowing surrounding spaces and an answer marker.
+pub fn ends(rows: &[String], word: &str) -> usize {
+    let mut count = 0usize;
+    for row in rows.iter() {
+        let text = row.trim();
+        if strip_marker(text).trim() == word {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+/// The row without a leading answer marker and its space, if there is one.
+fn strip_marker(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix("⏺ ") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("● ") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("• ") {
+        rest
+    } else {
+        text
+    }
+}
+
+/// Whether the turn has ended since it was seen, once the settle time passed and the program is not working.
+pub fn is_over(seen_at: Option<u64>, now: u64, settle: u64, is_working: bool) -> bool {
+    if is_working {
+        return false;
+    }
+    let seen = match seen_at {
+        Some(seen) => seen,
+        None => return false,
+    };
+    now >= seen.saturating_add(settle)
+}
+
+/// Whether the two screens differ in a character other than a blank, a digit or a spinning star.
+pub fn has_moved(before: &[String], after: &[String]) -> bool {
+    let count = before.len().max(after.len());
+    for index in 0..count {
+        let left = before.get(index).map(|row| meaningful(row)).unwrap_or_default();
+        let right = after.get(index).map(|row| meaningful(row)).unwrap_or_default();
+        if left != right {
+            return true;
+        }
+    }
+    false
+}
+
+/// A row with blanks, digits and spinning stars left out.
+fn meaningful(row: &str) -> String {
+    let mut out = String::new();
+    for character in row.chars() {
+        if !is_ignored(character) {
+            out.push(character);
+        }
+    }
+    out
+}
+
+/// Whether a character is a blank, a digit or a spinning star.
+fn is_ignored(character: char) -> bool {
+    character.is_whitespace() || character.is_ascii_digit() || "·✢✳✶✻✽*".contains(character)
+}
+
+/// Which dialog is showing in the last twenty nonblank rows, choosing the one in the lowest row.
+pub fn dialog<'a>(dialogs: &'a [Dialog], rows: &[String]) -> Option<&'a Dialog> {
+    let recent = last_rows(rows, 20);
+    recent
+        .iter()
+        .rev()
+        .find_map(|row| dialog_in_row(dialogs, row))
+}
+
+/// The first dialog whose text is part of this row.
+fn dialog_in_row<'a>(dialogs: &'a [Dialog], row: &str) -> Option<&'a Dialog> {
+    dialogs
+        .iter()
+        .find(|candidate| row.contains(candidate.shows.as_str()))
+}
+
+/// The next step toward this label in a menu whose chosen row begins with a marker.
+pub fn choice(rows: &[String], label: &str, moves: u32, waits: u32) -> Step {
+    let mut marked: Option<usize> = None;
+    let mut labelled: Option<usize> = None;
+    for (index, row) in rows.iter().enumerate() {
+        if row.contains('❯') {
+            marked = Some(index);
+        }
+        if row.contains(label) {
+            labelled = Some(index);
+        }
+    }
+    next_step(rows, label, marked, labelled, moves, waits)
+}
+
+/// The step from the last marked and labelled rows, or a refusal once the limits are reached.
+fn next_step(
+    rows: &[String],
+    label: &str,
+    marked: Option<usize>,
+    labelled: Option<usize>,
+    moves: u32,
+    waits: u32,
+) -> Step {
+    let marked_index = match marked {
+        Some(index) => index,
+        None => {
+            if waits >= 6 {
+                return refuse_choice(label, None);
+            }
+            return Step::Wait;
+        }
+    };
+    let marked_row = rows.get(marked_index);
+    let label_index = match labelled {
+        Some(index) => index,
+        None => {
+            if waits >= 6 {
+                return refuse_choice(label, marked_row);
+            }
+            return Step::Wait;
+        }
+    };
+    if label_index == marked_index {
+        return Step::Confirm;
+    }
+    if moves >= 10 {
+        return refuse_choice(label, marked_row);
+    }
+    if label_index > marked_index {
+        return Step::Down;
+    }
+    Step::Up
+}
+
+/// A refusal that names the label and the marked row when there is one.
+fn refuse_choice(label: &str, marked: Option<&String>) -> Step {
+    let reason = match marked {
+        Some(row) => format!("{label} cannot be chosen; the marked row is {row}"),
+        None => format!("{label} cannot be chosen; no row is marked"),
+    };
+    Step::Refuse(reason)
+}
+
+/// The two trimmed rows that ask how to continue once the plan's usage is used up.
+pub fn usage_choice(rows: &[String]) -> Option<(String, String)> {
+    let recent = last_rows(rows, 20);
+    let mut switch: Option<String> = None;
+    let mut other: Option<String> = None;
+    for row in recent.iter() {
+        if is_switch_row(row) {
+            switch = Some(row.trim().to_string());
+        } else if row.contains("Continue with") {
+            other = Some(row.trim().to_string());
+        }
+    }
+    let first = switch?;
+    let second = other?;
+    Some((first, second))
+}
+
+/// Whether a row offers to switch and continue.
+fn is_switch_row(row: &str) -> bool {
+    row.contains("Switch to") && row.contains("and continue")
+}
+
+/// Whether a swallowed prompt has to be pasted again at this time.
+pub fn has_to_paste_again(paste: &Paste, now: u64) -> bool {
+    if paste.is_taken {
+        return false;
+    }
+    if paste.times >= paste.most {
+        return false;
+    }
+    let deadline = match paste.answered_at {
+        Some(answered) if answered > paste.pasted_at => answered.saturating_add(4000),
+        _ => paste.pasted_at.saturating_add(paste.after),
+    };
+    now >= deadline
+}
+
+/// A text as one pastable line: controls become spaces, invisible marks are dropped, tab stays.
+pub fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        if character == '\t' {
+            out.push(character);
+        } else if becomes_space(character) {
+            out.push(' ');
+        } else if is_invisible(character) {
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+/// Whether a character becomes a space in a pasted line.
+fn becomes_space(character: char) -> bool {
+    character.is_control() || character == '\u{2028}' || character == '\u{2029}'
+}
+
+/// Whether a character is one of the invisible marks left out of a pasted line.
+fn is_invisible(character: char) -> bool {
+    "\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}"
+        .contains(character)
+}
+
+/// The bytes to write for a paste, bracketed with the terminal's paste markers when asked.
+pub fn pasted(text: &str, is_marked: bool) -> Vec<u8> {
+    if is_marked {
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(one_line(text).as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        one_line(text).into_bytes()
+    }
+}
+
+/// The NAME=VALUE entries safe for a program started here: no CLAUDE marks except the named exceptions.
+pub fn child_names(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in names.iter() {
+        let name: String = entry.chars().take_while(|character| *character != '=').collect();
+        if !name.starts_with("CLAUDE") || is_exempt_name(name.as_str()) {
+            out.push(entry.clone());
+        }
+    }
+    out
+}
+
+/// Whether a CLAUDE name is one of the exceptions kept for a child program.
+fn is_exempt_name(name: &str) -> bool {
+    [
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ]
+    .contains(&name)
+}

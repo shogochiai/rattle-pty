@@ -1,0 +1,571 @@
+//! The rules over an agent's screen, shown with short screens and the answers they give.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use rules::{Answer, Dialog, Paste, Step};
+
+fn main() {
+    last_rows_takes_the_last_nonblank_rows();
+    working_needs_an_interrupt_hint_near_the_bottom();
+    working_needs_a_state_row_above_the_box();
+    ends_counts_the_word_alone();
+    over_needs_the_time_and_no_work();
+    moved_ignores_blanks_digits_and_stars();
+    dialog_is_the_lowest_recent_match();
+    choice_moves_to_the_label();
+    choice_refuses_after_its_limits();
+    usage_choice_reads_two_recent_rows();
+    paste_again_waits_for_the_deadline();
+    one_line_replaces_or_drops_characters();
+    pasted_wraps_the_bytes_when_marked();
+    child_names_drops_claude_marks_but_keeps_exceptions();
+}
+
+fn rows(items: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items.iter() {
+        out.push((*item).to_string());
+    }
+    out
+}
+
+fn sample_dialogs() -> Vec<Dialog> {
+    let mut out: Vec<Dialog> = Vec::new();
+    out.push(Dialog { shows: "Try the new fullscreen renderer?".to_string(), answer: Answer::Choose("1".to_string()) });
+    out.push(Dialog { shows: "Bypass".to_string(), answer: Answer::Keys("no".to_string()) });
+    out
+}
+
+fn last_rows_takes_the_last_nonblank_rows() {
+    let screen = rows(&["a", "", "   ", "b", "c", "d"]);
+    assert!(rules::last_rows(&screen, 2) == rows(&["c", "d"]));
+    assert!(rules::last_rows(&screen, 4) == rows(&["a", "b", "c", "d"]));
+    assert!(rules::last_rows(&screen, 10) == rows(&["a", "b", "c", "d"]));
+    assert!(rules::last_rows(&screen, 0).is_empty());
+    assert!(rules::last_rows(&[], 5).is_empty());
+    assert!(rules::last_rows(&rows(&["", "  "]), 5).is_empty());
+    assert!(rules::last_rows(&rows(&["", "x"]), 5) == rows(&["x"]));
+}
+
+fn working_needs_an_interrupt_hint_near_the_bottom() {
+    assert!(rules::is_working(&rows(&["work", "esc to interrupt"])));
+    assert!(rules::is_working(&rows(&["work", "esc interrupt"])));
+    assert!(rules::is_working(&rows(&["a", "before esc to interrupt after"])));
+    assert!(rules::is_working(&rows(&["a", "before esc interrupt after"])));
+    assert!(rules::is_working(&rows(&["a", "b", "c", "esc interrupt"])));
+    assert!(rules::is_working(&rows(&["a", "b", "c", "esc to interrupt", ""])));
+    assert!(rules::is_working(&rows(&["esc to interrupt", "", "", "", ""])));
+    assert!(!rules::is_working(&rows(&["esc to interrupt", "a", "b", "c", "d"])));
+    assert!(!rules::is_working(&rows(&["esc interrupt", "a", "b", "c", "d"])));
+    assert!(!rules::is_working(&rows(&["a", "b", "c", "d", "e"])));
+    assert!(!rules::is_working(&[]));
+}
+
+fn working_needs_a_state_row_above_the_box() {
+    let top = "──────────";
+    let bottom = "━━━━━━━━━━";
+    assert!(rules::is_working(&rows(&["✽ Deciphering… (2s · thinking)", top, "box", bottom])));
+    assert!(rules::is_working(&rows(&["· Done…", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✢ Done…(x)", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✳ Done…", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✶ Done…", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✻ Done…", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["* a…", "   ──────────", "box", "━━━━━━━━━━"])));
+    assert!(rules::is_working(&rows(&["* Done…", "──────────xxxx", "box", "──────────"])));
+    let forty = format!("* {}…", "a".repeat(40));
+    assert!(rules::is_working(&rows(&[forty.as_str(), "──────────", "box", "──────────"])));
+    let forty_one = format!("* {}…", "a".repeat(41));
+    assert!(!rules::is_working(&rows(&[forty_one.as_str(), "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· …", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· a(b…", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· a)b…", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· abc", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✻ Brewed for 7s · done", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Done… x", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["  ✽ Deciphering… (2s)", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["x Deciphering… (2s)", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽Deciphering… (2s)", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "──────────", "box"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "─────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "x──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "a", "b", "c", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["a", "b", "✽ Deciphering… (2s)", "──────────", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✽ Deciphering… (2s)", "", "", "", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["──────────", "✽ Deciphering… (2s)", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["──────────", "box", "──────────", "✽ Deciphering… (2s)"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "━━━━━━━━━", "box", "━━━━━━━━━━"])));
+    assert!(rules::is_working(&rows(&["· Working…", "─━─━─━─━─━", "box", "──────────"])));
+    assert!(rules::is_working(&rows(&["✽ Deciphering… (2s)", "a", "b", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· a…b…", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["· Done… ", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)", "──────────", "box", "─────────"])));
+    assert!(!rules::is_working(&rows(&["✽ Deciphering… (2s)"])));
+    assert!(!rules::is_working(&rows(&["✽\tDeciphering… (2s)", "──────────", "box", "──────────"])));
+    assert!(!rules::is_working(&rows(&[
+        "✽ Deciphering… (2s)",
+        "──────────",
+        "a",
+        "b",
+        "c",
+        "──────────",
+        "box",
+        "──────────",
+    ])));
+}
+
+fn ends_counts_the_word_alone() {
+    let screen = rows(&[
+        "done",
+        "  done  ",
+        "● done",
+        "⏺ done",
+        "• done",
+        "  ● done  ",
+        "●done",
+        "done now",
+        "please say done",
+        "→ done",
+        "",
+    ]);
+    assert!(rules::ends(&screen, "done") == 6);
+    assert!(rules::ends(&rows(&["→ done"]), "done") == 0);
+    assert!(rules::ends(&screen, "missing") == 0);
+    assert!(rules::ends(&[], "done") == 0);
+}
+
+fn over_needs_the_time_and_no_work() {
+    assert!(!rules::is_over(None, 100, 10, false));
+    assert!(!rules::is_over(Some(100), 109, 10, false));
+    assert!(rules::is_over(Some(100), 110, 10, false));
+    assert!(rules::is_over(Some(100), 200, 10, false));
+    assert!(!rules::is_over(Some(100), 110, 10, true));
+    assert!(!rules::is_over(None, 200, 10, true));
+    assert!(!rules::is_over(Some(100), 100, 10, false));
+    assert!(!rules::is_over(Some(100), 99, 10, false));
+    assert!(!rules::is_over(Some(100), 99, 0, false));
+    assert!(rules::is_over(Some(100), 100, 0, false));
+    assert!(!rules::is_over(Some(100), 999, 10, true));
+}
+
+fn moved_ignores_blanks_digits_and_stars() {
+    assert!(!rules::has_moved(&rows(&["a", "b"]), &rows(&["a", "b"])));
+    assert!(!rules::has_moved(&[], &[]));
+    assert!(!rules::has_moved(&rows(&[""]), &rows(&[""])));
+    assert!(!rules::has_moved(&rows(&["✻ 12s"]), &rows(&["✽ 13s"])));
+    assert!(!rules::has_moved(&rows(&["·✢✳✶✻✽* 123"]), &rows(&["*✽✻✶✳✢· 456"])));
+    assert!(!rules::has_moved(&rows(&[" a "]), &rows(&["a"])));
+    assert!(!rules::has_moved(&rows(&["a"]), &rows(&["a", "12*"])));
+    assert!(rules::has_moved(&rows(&["hello"]), &rows(&["hellp"])));
+    assert!(rules::has_moved(&rows(&["a"]), &rows(&["a", "b"])));
+    assert!(rules::has_moved(&rows(&["a", "b"]), &rows(&["a"])));
+    assert!(rules::has_moved(&rows(&["a", "b"]), &rows(&["ab"])));
+    assert!(!rules::has_moved(&rows(&["a\tb"]), &rows(&["a b"])));
+    assert!(!rules::has_moved(&rows(&["a\nb"]), &rows(&["a b"])));
+    assert!(!rules::has_moved(&rows(&["0123456789"]), &rows(&["9876543210"])));
+}
+
+fn dialog_is_the_lowest_recent_match() {
+    let screen = rows(&[
+        "Try the new fullscreen renderer?",
+        "❯ 1. Yes, try it",
+        "  2. Not now",
+        "WARNING: Claude Code running in Bypass Permissions mode",
+        "❯ No, exit",
+        "  Yes, I accept",
+    ]);
+    let dialogs = sample_dialogs();
+    match rules::dialog(&dialogs, &screen) {
+        Some(found) => {
+            assert!(found.shows == "Bypass");
+            assert!(match &found.answer {
+                Answer::Keys(text) => text == "no",
+                Answer::Choose(_) => false,
+            });
+        }
+        None => assert!(false),
+    }
+    let renderer_lower = rows(&["WARNING: Claude Code running in Bypass Permissions mode", "Try the new fullscreen renderer?"]);
+    match rules::dialog(&dialogs, &renderer_lower) {
+        Some(found) => assert!(found.shows == "Try the new fullscreen renderer?"),
+        None => assert!(false),
+    }
+    let renderer_only = rows(&["Try the new fullscreen renderer?", "❯ 1. Yes, try it"]);
+    match rules::dialog(&dialogs, &renderer_only) {
+        Some(found) => {
+            assert!(found.shows == "Try the new fullscreen renderer?");
+            assert!(match &found.answer {
+                Answer::Choose(text) => text == "1",
+                Answer::Keys(_) => false,
+            });
+        }
+        None => assert!(false),
+    }
+    assert!(rules::dialog(&dialogs, &rows(&["nothing here"])).is_none());
+    assert!(rules::dialog(&dialogs, &[]).is_none());
+    assert!(rules::dialog(&[], &renderer_only).is_none());
+    assert!(rules::dialog(&[], &[]).is_none());
+    let mut long = rows(&["Try the new fullscreen renderer?"]);
+    for index in 0..20 {
+        long.push(format!("row {index}"));
+    }
+    assert!(rules::dialog(&dialogs, &long).is_none());
+    let mut older = rows(&["Try the new fullscreen renderer?"]);
+    older.push(String::new());
+    for index in 0..19 {
+        older.push(format!("row {index}"));
+    }
+    assert!(rules::dialog(&dialogs, &older).is_some());
+}
+
+fn choice_moves_to_the_label() {
+    let menu = rows(&["❯ 1. Yes, try it", "  2. Not now", "  3. No, exit"]);
+    assert!(match rules::choice(&menu, "Yes, try it", 0, 0) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Not now", 0, 0) {
+        Step::Down => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "No, exit", 9, 0) {
+        Step::Down => true,
+        _ => false,
+    });
+    let lower = rows(&["  1. Yes, try it", "  2. Not now", "❯ 3. No, exit"]);
+    assert!(match rules::choice(&lower, "Yes, try it", 9, 0) {
+        Step::Up => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Never shown", 0, 0) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&[], "Never shown", 0, 0) {
+        Step::Wait => true,
+        _ => false,
+    });
+    let marked_twice = rows(&["❯ 1. First", "❯ 2. Second", "  3. Third"]);
+    assert!(match rules::choice(&marked_twice, "First", 0, 0) {
+        Step::Up => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&marked_twice, "Second", 0, 0) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&marked_twice, "Third", 0, 0) {
+        Step::Down => true,
+        _ => false,
+    });
+    let labelled_twice = rows(&["❯ 1. Quit", "  2. Other", "note Quit"]);
+    assert!(match rules::choice(&labelled_twice, "Quit", 0, 0) {
+        Step::Down => true,
+        _ => false,
+    });
+    let unmarked = rows(&["  1. Yes, try it", "  2. Not now"]);
+    assert!(match rules::choice(&unmarked, "Yes, try it", 0, 0) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Yes, try it", 10, 0) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    let headed = rows(&["header", "❯ 1. No, exit", "  2. Other"]);
+    assert!(match rules::choice(&headed, "Missing", 0, 0) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&headed, "No, exit", 0, 0) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Never shown", 10, 0) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Not now", 0, 6) {
+        Step::Down => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Yes, try it", 0, 6) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&[], "Never shown", 10, 6) {
+        Step::Refuse(reason) => reason.contains("Never shown") && reason.contains("no row is marked"),
+        _ => false,
+    });
+}
+
+fn choice_refuses_after_its_limits() {
+    let menu = rows(&["❯ 1. Yes, try it", "  2. Not now", "  3. No, exit"]);
+    let refused = rules::choice(&menu, "No, exit", 10, 0);
+    assert!(match &refused {
+        Step::Refuse(reason) => reason.contains("No, exit") && reason.contains("❯ 1. Yes, try it"),
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Never shown", 0, 5) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&menu, "Never shown", 0, 6) {
+        Step::Refuse(reason) => reason.contains("Never shown") && reason.contains("❯ 1. Yes, try it"),
+        _ => false,
+    });
+    let unmarked = rows(&["  1. Yes, try it", "  2. Not now"]);
+    assert!(match rules::choice(&unmarked, "Yes, try it", 0, 5) {
+        Step::Wait => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&unmarked, "Yes, try it", 0, 6) {
+        Step::Refuse(reason) => reason.contains("Yes, try it") && reason.contains("no row is marked"),
+        _ => false,
+    });
+    let lower = rows(&["  1. Yes, try it", "❯ 2. Not now"]);
+    assert!(match rules::choice(&lower, "Never shown", 0, 6) {
+        Step::Refuse(reason) => reason.contains("Never shown") && reason.contains("❯ 2. Not now"),
+        _ => false,
+    });
+    assert!(match rules::choice(&lower, "Not now", 10, 0) {
+        Step::Confirm => true,
+        _ => false,
+    });
+    assert!(match rules::choice(&lower, "Yes, try it", 10, 0) {
+        Step::Refuse(reason) => reason.contains("Yes, try it") && reason.contains("❯ 2. Not now"),
+        _ => false,
+    });
+}
+
+fn usage_choice_reads_two_recent_rows() {
+    let screen = rows(&["  ❯ 1. Switch to Opus 5.5 and continue  ", "  2. Continue with Fable 5"]);
+    assert!(rules::usage_choice(&screen)
+        == Some(("❯ 1. Switch to Opus 5.5 and continue".to_string(), "2. Continue with Fable 5".to_string())));
+    assert!(rules::usage_choice(&rows(&["1. Switch to Opus 5.5 and continue"])).is_none());
+    assert!(rules::usage_choice(&rows(&["2. Continue with Fable 5"])).is_none());
+    assert!(rules::usage_choice(&rows(&["1. Switch to Opus 5.5"])).is_none());
+    assert!(rules::usage_choice(&rows(&["1. and continue with Fable 5"])).is_none());
+    assert!(rules::usage_choice(&rows(&["1. Switch to Opus 5.5", "2. Continue with Fable 5"])).is_none());
+    assert!(rules::usage_choice(&rows(&["1. and continue with Fable 5", "2. Continue with Fable 5"])).is_none());
+    assert!(rules::usage_choice(&[]).is_none());
+    let continue_first = rows(&["2. Continue with Fable 5", "1. Switch to Opus 5.5 and continue"]);
+    assert!(rules::usage_choice(&continue_first)
+        == Some(("1. Switch to Opus 5.5 and continue".to_string(), "2. Continue with Fable 5".to_string())));
+    let plain_first = rows(&["plain row", "1. Switch to Opus 5.5 and continue", "2. Continue with Fable 5"]);
+    assert!(rules::usage_choice(&plain_first).is_some());
+    let switch_then_plain = rows(&["1. Switch to Opus 5.5 and continue", "plain row", "2. Continue with Fable 5"]);
+    assert!(rules::usage_choice(&switch_then_plain).is_some());
+    let mut long = rows(&["1. Switch to Opus 5.5 and continue"]);
+    for index in 0..19 {
+        long.push(format!("row {index}"));
+    }
+    long.push("2. Continue with Fable 5".to_string());
+    assert!(rules::usage_choice(&long).is_none());
+    let mut twenty = rows(&["1. Switch to Opus 5.5 and continue"]);
+    for index in 0..18 {
+        twenty.push(format!("row {index}"));
+    }
+    twenty.push("2. Continue with Fable 5".to_string());
+    assert!(rules::usage_choice(&twenty).is_some());
+    let mut late_twenty = rows(&[]);
+    for index in 0..5 {
+        late_twenty.push(format!("old {index}"));
+    }
+    late_twenty.push("1. Switch to Opus 5.5 and continue".to_string());
+    for index in 0..18 {
+        late_twenty.push(format!("row {index}"));
+    }
+    late_twenty.push("2. Continue with Fable 5".to_string());
+    assert!(rules::usage_choice(&late_twenty)
+        == Some(("1. Switch to Opus 5.5 and continue".to_string(), "2. Continue with Fable 5".to_string())));
+    let mut old_continue = rows(&["2. Continue with Fable 5"]);
+    for index in 0..19 {
+        old_continue.push(format!("row {index}"));
+    }
+    old_continue.push("1. Switch to Opus 5.5 and continue".to_string());
+    assert!(rules::usage_choice(&old_continue).is_none());
+    assert!(rules::usage_choice(&rows(&["1. Switch to Opus 5.5 and continue, Continue with Fable 5"])).is_none());
+    let both_and_other = rows(&[
+        "1. Switch to Opus 5.5 and continue, Continue with Fable 5",
+        "2. Continue with Sonnet 5",
+    ]);
+    assert!(rules::usage_choice(&both_and_other)
+        == Some((
+            "1. Switch to Opus 5.5 and continue, Continue with Fable 5".to_string(),
+            "2. Continue with Sonnet 5".to_string(),
+        )));
+    let mut with_blanks = rows(&["1. Switch to Opus 5.5 and continue"]);
+    for index in 0..30 {
+        with_blanks.push(String::new());
+    }
+    with_blanks.push("2. Continue with Fable 5".to_string());
+    assert!(rules::usage_choice(&with_blanks).is_some());
+    let mut with_space_rows = rows(&["1. Switch to Opus 5.5 and continue"]);
+    for index in 0..30 {
+        with_space_rows.push("   ".to_string());
+    }
+    with_space_rows.push("2. Continue with Fable 5".to_string());
+    assert!(rules::usage_choice(&with_space_rows).is_some());
+    assert!(rules::usage_choice(&rows(&[
+        "1. Switch to Opus 5.5",
+        "2. and continue",
+        "3. Continue with Fable 5",
+    ]))
+    .is_none());
+}
+
+fn paste_again_waits_for_the_deadline() {
+    let waiting = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: None, after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&waiting, 1499));
+    assert!(rules::has_to_paste_again(&waiting, 1500));
+    assert!(rules::has_to_paste_again(&waiting, 2000));
+
+    let taken = Paste { is_taken: true, pasted_at: 1000, times: 0, answered_at: None, after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&taken, 9999));
+
+    let limited = Paste { is_taken: false, pasted_at: 1000, times: 3, answered_at: None, after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&limited, 9999));
+    let almost = Paste { is_taken: false, pasted_at: 1000, times: 2, answered_at: None, after: 500, most: 3 };
+    assert!(rules::has_to_paste_again(&almost, 1500));
+
+    let answered = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: Some(2000), after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&answered, 2500));
+    assert!(!rules::has_to_paste_again(&answered, 5999));
+    assert!(rules::has_to_paste_again(&answered, 6000));
+
+    let same = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: Some(1000), after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&same, 1499));
+    assert!(rules::has_to_paste_again(&same, 1500));
+
+    let older = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: Some(500), after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&older, 1499));
+    assert!(rules::has_to_paste_again(&older, 1500));
+
+    let immediate = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: None, after: 0, most: 1 };
+    assert!(!rules::has_to_paste_again(&immediate, 999));
+    assert!(rules::has_to_paste_again(&immediate, 1000));
+
+    let zero = Paste { is_taken: false, pasted_at: 1000, times: 0, answered_at: None, after: 500, most: 0 };
+    assert!(!rules::has_to_paste_again(&zero, 9999));
+    let over = Paste { is_taken: false, pasted_at: 1000, times: 4, answered_at: None, after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&over, 9999));
+
+    let taken_after = Paste { is_taken: true, pasted_at: 1000, times: 0, answered_at: Some(2000), after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&taken_after, 9999));
+    let limited_after = Paste { is_taken: false, pasted_at: 1000, times: 3, answered_at: Some(2000), after: 500, most: 3 };
+    assert!(!rules::has_to_paste_again(&limited_after, 9999));
+    let pastes = vec![Paste { is_taken: true, pasted_at: 0, times: 0, answered_at: None, after: 0, most: 0 }];
+    assert!(pastes.len() == 1);
+}
+
+fn one_line_replaces_or_drops_characters() {
+    assert!(rules::one_line("") == "");
+    assert!(rules::one_line("\t") == "\t");
+    assert!(rules::one_line("\u{0}") == " ");
+    assert!(rules::one_line("a\tb") == "a\tb");
+    assert!(rules::one_line("a\u{0}b") == "a b");
+    assert!(rules::one_line("a\u{8}b") == "a b");
+    assert!(rules::one_line("a\u{a}b") == "a b");
+    assert!(rules::one_line("a\u{1f}b") == "a b");
+    assert!(rules::one_line("a\u{20}b") == "a b");
+    assert!(rules::one_line("a\u{7e}b") == "a~b");
+    assert!(rules::one_line("a\u{7f}b") == "a b");
+    assert!(rules::one_line("a\u{80}b") == "a b");
+    assert!(rules::one_line("a\u{9f}b") == "a b");
+    assert!(rules::one_line("a\u{a0}b") == "a\u{a0}b");
+    assert!(rules::one_line("a\u{2027}b") == "a\u{2027}b");
+    assert!(rules::one_line("a\u{2028}b") == "a b");
+    assert!(rules::one_line("a\u{2029}b") == "a b");
+    assert!(rules::one_line("a\u{202a}b") == "ab");
+    assert!(rules::one_line("a\u{202e}b") == "ab");
+    assert!(rules::one_line("a\u{202f}b") == "a\u{202f}b");
+    assert!(rules::one_line("a\u{200a}b") == "a\u{200a}b");
+    assert!(rules::one_line("a\u{200b}b") == "ab");
+    assert!(rules::one_line("a\u{200f}b") == "ab");
+    assert!(rules::one_line("a\u{2010}b") == "a\u{2010}b");
+    assert!(rules::one_line("a\u{205f}b") == "a\u{205f}b");
+    assert!(rules::one_line("a\u{2060}b") == "ab");
+    assert!(rules::one_line("a\u{2064}b") == "ab");
+    assert!(rules::one_line("a\u{2065}b") == "a\u{2065}b");
+    assert!(rules::one_line("a\u{2066}b") == "ab");
+    assert!(rules::one_line("a\u{2069}b") == "ab");
+    assert!(rules::one_line("a\u{206a}b") == "a\u{206a}b");
+    assert!(rules::one_line("a\u{feff}b") == "ab");
+    assert!(rules::one_line("a\u{fffe}b") == "a\u{fffe}b");
+    assert!(rules::one_line("\u{200b}a\tb") == "a\tb");
+    for code in 0u32..0x20 {
+        if code == 0x9 {
+            continue;
+        }
+        match char::from_u32(code) {
+            Some(character) => {
+                let mut input = String::new();
+                input.push(character);
+                assert!(rules::one_line(&input) == " ");
+            }
+            None => assert!(false),
+        }
+    }
+    for code in 0x7fu32..0xa0 {
+        match char::from_u32(code) {
+            Some(character) => {
+                let mut input = String::new();
+                input.push(character);
+                assert!(rules::one_line(&input) == " ");
+            }
+            None => assert!(false),
+        }
+    }
+    let invisible = "\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+    for character in invisible.chars() {
+        let mut input = String::new();
+        input.push('a');
+        input.push(character);
+        input.push('b');
+        assert!(rules::one_line(&input) == "ab");
+    }
+}
+
+fn pasted_wraps_the_bytes_when_marked() {
+    assert!(rules::pasted("a\tb", false) == b"a\tb".to_vec());
+    assert!(rules::pasted("a\nb", false) == b"a b".to_vec());
+    assert!(rules::pasted("a\nb", true) == b"\x1b[200~a b\x1b[201~".to_vec());
+    assert!(rules::pasted("", true) == b"\x1b[200~\x1b[201~".to_vec());
+    assert!(rules::pasted("\u{200b}a\tb\n", false) == b"a\tb ".to_vec());
+    assert!(rules::pasted("\u{200b}a\tb\n", true) == b"\x1b[200~a\tb \x1b[201~".to_vec());
+}
+
+fn child_names_drops_claude_marks_but_keeps_exceptions() {
+    let names = rows(&[
+        "PATH=/usr/bin",
+        "CLAUDE_CONFIG_DIR=/tmp/config",
+        "CLAUDE_CODE_USE_BEDROCK=1",
+        "CLAUDE_CODE_USE_VERTEX=1",
+        "CLAUDE_CODE_OAUTH_TOKEN=secret",
+        "CLAUDE_SESSION=mark",
+        "CLAUDE=1",
+        "CLAUDE_SOMETHING_ELSE=2",
+        "CLAUDE_CONFIG_DIR_EXTRA=1",
+        "MY_CLAUDE_X=1",
+        "claude_x=1",
+        "HOME=/home/me",
+        "PAIR=a=b",
+    ]);
+    let expected = rows(&[
+        "PATH=/usr/bin",
+        "CLAUDE_CONFIG_DIR=/tmp/config",
+        "CLAUDE_CODE_USE_BEDROCK=1",
+        "CLAUDE_CODE_USE_VERTEX=1",
+        "CLAUDE_CODE_OAUTH_TOKEN=secret",
+        "MY_CLAUDE_X=1",
+        "claude_x=1",
+        "HOME=/home/me",
+        "PAIR=a=b",
+    ]);
+    assert!(rules::child_names(&names) == expected);
+    assert!(rules::child_names(&[]).is_empty());
+    assert!(rules::child_names(&rows(&["PATH=/x"])) == rows(&["PATH=/x"]));
+    assert!(rules::child_names(&rows(&["CLAUDE_CONFIG_DIR=/x"])) == rows(&["CLAUDE_CONFIG_DIR=/x"]));
+    assert!(rules::child_names(&rows(&["CLAUDE_X=1"])).is_empty());
+}

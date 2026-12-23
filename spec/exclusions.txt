@@ -1,1 +1,4 @@
 # exact PATH :: REASON, or prefix PATH :: REASON. Only for a path that no input takes. See docs/rules.md.
+exact rules::rules::is_state_row entry [0:1] return :: no input takes it; is_working passes only nonblank rows to is_state_row, so its row is never empty
+exact rules::rules::usage_choice entry [0:1,3:0,4:0] return :: no input takes it; skipping the loop leaves both rows absent, so the switch row cannot be present
+exact rules::rules::usage_choice entry [0:1,3:0,4:1] return :: no input takes it; skipping the loop leaves both rows absent, so the switch row cannot be present
