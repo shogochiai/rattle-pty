@@ -1,0 +1,16 @@
+//! Runs a coding agent session from four arguments and prints its answer or its error.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    match agent::serve(&words) {
+        Ok(text) => {
+            print!("{text}");
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    }
+}

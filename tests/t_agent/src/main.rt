@@ -3,6 +3,8 @@
 #![dialect(Rust)]
 
 use rules::Answer;
+use agent::{Config, Host};
+use turn::Act;
 
 fn main() {
     settings_lines_parse_and_skip();
@@ -14,6 +16,21 @@ fn main() {
     defaults_program_and_ready_are_needed();
     question_names_the_files_and_last_word();
     question_needs_whole_paths();
+    loop_reads_answers_ticks_and_writes_with_limits();
+    loop_ticks_while_program_writes_without_a_break();
+    loop_ended_drains_and_tells_code_or_signal();
+    ended_result_fallback_names_the_reason();
+    program_for_uses_child_names_folder_and_no_fence();
+    changed_is_told_after_fifteen_seconds_and_suppresses_repaste();
+    changed_not_told_when_time_is_same_or_older_and_looks_every_fifteen_seconds();
+    newest_time_takes_the_newest_file_and_skips_folders_links_and_depth();
+    done_moves_nonblank_part_and_closes_first();
+    done_prints_trimmed_screen_when_part_is_blank_or_missing();
+    failure_keeps_answer_and_closes_terminal();
+    write_and_ended_errors_close_and_return_the_error();
+    serve_reports_errors_and_keeps_answer();
+    real_agent_script_answer_file_is_used_and_terminal_is_closed();
+    real_agent_script_ending_with_3_fails_and_keeps_answer();
 }
 
 fn lines(items: &[&str]) -> String {
@@ -307,4 +324,894 @@ fn question_needs_whole_paths() {
     assert!(agent::question("/work/prompt.txt", "work/answer.txt", "DONE").is_err());
     assert!(agent::question("", "/a", "DONE").is_err());
     assert!(agent::question("/p", "", "DONE").is_err());
+}
+
+
+struct Fake {
+    now: u64,
+    advance: u64,
+    reads: std::collections::VecDeque<(u64, Option<Vec<u8>>)>,
+    feed_at: std::collections::VecDeque<(u64, Vec<u8>)>,
+    always_data: bool,
+    data_until: Option<u64>,
+    read_waits: Vec<u64>,
+    writes: Vec<(Vec<u8>, u64)>,
+    write_times: Vec<u64>,
+    write_error: Option<String>,
+    ended_next: std::collections::VecDeque<Result<Option<linux::End>, String>>,
+    end_at: Option<u64>,
+    newest_next: std::collections::VecDeque<Option<u64>>,
+    newest_last: Option<u64>,
+    looked: Vec<(u64, String)>,
+    closed: Vec<u64>,
+    answer_watch: String,
+    part_at_close: Option<bool>,
+}
+
+fn fake(now: u64, advance: u64) -> Fake {
+    Fake {
+        now,
+        advance,
+        reads: std::collections::VecDeque::new(),
+        feed_at: std::collections::VecDeque::new(),
+        always_data: false,
+        data_until: None,
+        read_waits: Vec::new(),
+        writes: Vec::new(),
+        write_times: Vec::new(),
+        write_error: None,
+        ended_next: std::collections::VecDeque::new(),
+        end_at: None,
+        newest_next: std::collections::VecDeque::new(),
+        newest_last: None,
+        looked: Vec::new(),
+        closed: Vec::new(),
+        answer_watch: String::new(),
+        part_at_close: None,
+    }
+}
+
+impl Host for Fake {
+    #[inline(never)]
+    fn now(&mut self) -> u64 {
+        self.now
+    }
+
+    #[inline(never)]
+    fn read(&mut self, most_millis: u64) -> Option<Vec<u8>> {
+        self.read_waits.push(most_millis);
+        if let Some((step, result)) = self.reads.pop_front() {
+            self.now = self.now.saturating_add(step);
+            return result;
+        }
+        self.now = self.now.saturating_add(self.advance);
+        if let Some((at, bytes)) = self.feed_at.pop_front() {
+            if self.now >= at {
+                return Some(bytes);
+            }
+            self.feed_at.push_front((at, bytes));
+        }
+        if self.always_data && self.data_until.map_or(true, |until| self.now < until) {
+            return Some(vec![0u8]);
+        }
+        Some(Vec::new())
+    }
+
+    #[inline(never)]
+    fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
+        self.writes.push((bytes.to_vec(), most_millis));
+        self.write_times.push(self.now);
+        match &self.write_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    #[inline(never)]
+    fn ended(&mut self) -> Result<Option<linux::End>, String> {
+        if let Some(next) = self.ended_next.pop_front() {
+            return next;
+        }
+        match self.end_at {
+            Some(at) if self.now >= at => Ok(Some(linux::End::Exited(0))),
+            _ => Ok(None),
+        }
+    }
+
+    #[inline(never)]
+    fn newest_time(&mut self, folder: &str) -> Option<u64> {
+        self.looked.push((self.now, folder.to_string()));
+        match self.newest_next.pop_front() {
+            Some(value) => {
+                self.newest_last = value;
+                value
+            }
+            None => self.newest_last,
+        }
+    }
+
+    #[inline(never)]
+    fn close(&mut self, most_millis: u64) {
+        self.closed.push(most_millis);
+        if !self.answer_watch.is_empty() {
+            let part = format!("{}.part", self.answer_watch);
+            self.part_at_close = Some(std::fs::metadata(part.as_str()).is_ok());
+        }
+    }
+}
+
+fn config_for(ready_text: &str, last_word: &str) -> Config {
+    Config {
+        program: vec!["p".to_string()],
+        columns: 80,
+        rows: 24,
+        turn: turn::Settings {
+            ready: vec![ready_text.to_string()],
+            dialogs: Vec::new(),
+            last_word: last_word.to_string(),
+            reminder: "again".to_string(),
+            settle: 500,
+            quiet: 100_000,
+            start_within: 100_000,
+            answer_within: 100_000,
+            paste_after: 100_000,
+            most_pastes: 2,
+            most_reminders: 2,
+        },
+    }
+}
+
+fn temp_folder(name: &str) -> String {
+    let folder = format!("/tmp/t_agent_{name}_{}", std::process::id());
+    let _ = std::fs::remove_dir_all(folder.as_str());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    folder
+}
+
+fn write_timed(path: &str, text: &str, seconds: u64) {
+    let _ = std::fs::write(path, text);
+    let file = match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    let when = match std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds)) {
+        Some(time) => time,
+        None => std::time::UNIX_EPOCH,
+    };
+    assert!(file.set_modified(when).is_ok());
+}
+
+fn loop_reads_answers_ticks_and_writes_with_limits() {
+    let mut host = fake(0, 250);
+    host.reads.push_back((250, Some(b"\x1b[6n".to_vec())));
+    host.reads.push_back((250, Some(b"ready".to_vec())));
+    host.end_at = Some(1700);
+    let config = config_for("ready", "DONE");
+    let result = agent::run_session(&mut host, config, "hello", "/tmp/no-answer", "/work");
+    assert!(result.is_err());
+    assert!(host.writes.len() >= 2);
+    match host.writes.get(0) {
+        Some(pair) => {
+            assert!(pair.0 == b"\x1b[1;1R".to_vec());
+            assert!(pair.1 == 600_000);
+        }
+        None => assert!(false),
+    }
+    match host.writes.get(1) {
+        Some(pair) => {
+            assert!(pair.0 == b"hello".to_vec());
+            assert!(pair.1 == 600_000);
+        }
+        None => assert!(false),
+    }
+    assert!(host.write_times == vec![250, 1500]);
+    assert!(host.read_waits.len() == 8);
+    let mut all_250 = true;
+    for wait in host.read_waits.iter() {
+        if *wait != 250 {
+            all_250 = false;
+        }
+    }
+    assert!(all_250);
+    match host.looked.get(0) {
+        Some(look) => {
+            assert!(look.0 == 0);
+            assert!(look.1 == "/work");
+        }
+        None => assert!(false),
+    }
+    assert!(host.closed == vec![10_000]);
+}
+
+fn loop_ticks_while_program_writes_without_a_break() {
+    let mut host = fake(0, 250);
+    host.reads.push_back((250, Some(b"ready".to_vec())));
+    host.always_data = true;
+    host.data_until = Some(2600);
+    host.end_at = Some(2600);
+    let config = config_for("ready", "DONE");
+    let result = agent::run_session(&mut host, config, "hello", "/tmp/no-answer", "/work");
+    assert!(result.is_err());
+    assert!(host.writes.len() == 2);
+    match host.writes.get(0) {
+        Some(pair) => {
+            assert!(pair.0 == b"hello".to_vec());
+            assert!(pair.1 == 600_000);
+        }
+        None => assert!(false),
+    }
+    match host.writes.get(1) {
+        Some(pair) => {
+            assert!(pair.0 == b"\r".to_vec());
+            assert!(pair.1 == 600_000);
+        }
+        None => assert!(false),
+    }
+    assert!(host.write_times == vec![1250, 2250]);
+    let mut all_250 = true;
+    for wait in host.read_waits.iter() {
+        if *wait != 250 {
+            all_250 = false;
+        }
+    }
+    assert!(all_250);
+    assert!(host.closed == vec![10_000]);
+}
+
+fn loop_ended_drains_and_tells_code_or_signal() {
+    let mut first = fake(0, 250);
+    first.reads.push_back((250, Some(b"first\r\n".to_vec())));
+    first.reads.push_back((250, Some(b"second\r\n".to_vec())));
+    first.reads.push_back((250, Some(b"third\r\n".to_vec())));
+    first.reads.push_back((250, Some(Vec::new())));
+    first.ended_next.push_back(Ok(Some(linux::End::Exited(7))));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut first, config, "p", "/tmp/no-answer", "f") {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("exit 7"));
+            assert!(message.contains("first"));
+            assert!(message.contains("second"));
+            assert!(message.contains("third"));
+        }
+    }
+    assert!(first.closed == vec![10_000]);
+    assert!(first.read_waits == vec![250, 250, 250, 250]);
+
+    let mut killed = fake(0, 250);
+    killed.reads.push_back((250, None));
+    killed.reads.push_back((250, None));
+    killed.ended_next.push_back(Ok(Some(linux::End::Killed(9))));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut killed, config, "p", "/tmp/no-answer", "f") {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("signal 9")),
+    }
+    assert!(killed.closed == vec![10_000]);
+    assert!(killed.read_waits == vec![250, 250]);
+
+    let mut once = fake(0, 250);
+    once.reads.push_back((10, None));
+    once.ended_next.push_back(Ok(None));
+    once.ended_next.push_back(Ok(Some(linux::End::Exited(0))));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut once, config, "p", "/tmp/no-answer", "f") {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("exit 0")),
+    }
+    assert!(once.closed == vec![10_000]);
+    assert!(once.read_waits == vec![250, 250]);
+
+    let mut direct = fake(0, 0);
+    direct.reads.push_back((0, Some(b"data".to_vec())));
+    direct.reads.push_back((0, Some(Vec::new())));
+    direct.reads.push_back((0, None));
+    match agent::read_more(&mut direct) {
+        Some(bytes) => assert!(bytes == b"data".to_vec()),
+        None => assert!(false),
+    }
+    assert!(agent::read_more(&mut direct).is_none());
+    assert!(agent::read_more(&mut direct).is_none());
+    let screen = screen::Screen::new(10, 4);
+    let mut drain = fake(0, 0);
+    drain.reads.push_back((0, Some(b"one".to_vec())));
+    drain.reads.push_back((0, Some(b"two".to_vec())));
+    drain.reads.push_back((0, Some(Vec::new())));
+    let mut drain_screen = screen;
+    agent::drain_after_end(&mut drain, &mut drain_screen);
+    assert!(drain_screen.rows().get(0) == Some(&"onetwo".to_string()));
+}
+
+fn ended_result_fallback_names_the_reason() {
+    let mut host = fake(0, 0);
+    let screen = screen::Screen::new(4, 2);
+    match agent::ended_result(&mut host, None, &screen, "/tmp/no-answer", "stop".to_string()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "stop"),
+    }
+    assert!(host.closed == vec![10_000]);
+    let mut write_host = fake(0, 0);
+    match agent::ended_result(&mut write_host, Some(Act::Write(b"x".to_vec())), &screen, "/tmp/no-answer", "stop".to_string()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("stop")),
+    }
+    let mut done_host = fake(0, 0);
+    match agent::ended_result(&mut done_host, Some(Act::Done), &screen, "/tmp/no-answer", "stop".to_string()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("stop")),
+    }
+    let mut fail_host = fake(0, 0);
+    match agent::ended_result(&mut fail_host, Some(Act::Failed("said".to_string())), &screen, "/tmp/no-answer", "stop".to_string()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "said"),
+    }
+}
+
+fn program_for_uses_child_names_folder_and_no_fence() {
+    let mut config = config_for("ready", "DONE");
+    config.program = vec!["/bin/echo".to_string(), "hi".to_string()];
+    let program = agent::program_for(&config, "/some/folder");
+    assert!(program.words == vec!["/bin/echo".to_string(), "hi".to_string()]);
+    assert!(program.folder == "/some/folder");
+    assert!(program.names == rules::child_names(&process::own_names()));
+    match program.fence {
+        None => {}
+        Some(_) => assert!(false),
+    }
+}
+
+fn changed_is_told_after_fifteen_seconds_and_suppresses_repaste() {
+    let mut host = fake(0, 250);
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.newest_next.push_back(Some(100));
+    host.newest_next.push_back(Some(200));
+    host.end_at = Some(23_000);
+    let mut config = config_for("ready", "DONE");
+    config.turn.paste_after = 20_000;
+    let result = agent::run_session(&mut host, config, "prompt", "/tmp/no-answer", "work");
+    assert!(result.is_err());
+    assert!(host.looked == vec![(0, "work".to_string()), (15_000, "work".to_string())]);
+    assert!(host.writes.len() == 2);
+    match host.writes.get(0) {
+        Some(pair) => assert!(pair.0 == b"prompt".to_vec()),
+        None => assert!(false),
+    }
+    match host.writes.get(1) {
+        Some(pair) => assert!(pair.0 == b"\r".to_vec()),
+        None => assert!(false),
+    }
+    assert!(host.write_times == vec![1250, 2250]);
+    assert!(host.closed == vec![10_000]);
+}
+
+fn changed_not_told_when_time_is_same_or_older_and_looks_every_fifteen_seconds() {
+    let mut probe = fake(7, 0);
+    probe.newest_next.push_back(None);
+    let missing_time = probe.newest_time("probe");
+    let old_time = Some(probe.now());
+    let new_time = Some(probe.now().saturating_add(1));
+    assert!(agent::is_newer(missing_time, new_time));
+    assert!(!agent::is_newer(old_time, missing_time));
+    assert!(!agent::is_newer(missing_time, missing_time));
+    assert!(agent::is_newer(Some(1), Some(2)));
+    assert!(!agent::is_newer(Some(2), Some(2)));
+    assert!(!agent::is_newer(Some(2), Some(1)));
+    assert!(agent::is_newer(None, Some(0)));
+    assert!(!agent::is_newer(Some(1), None));
+    assert!(!agent::is_newer(None, None));
+    assert!(agent::later_time(None, Some(5)) == Some(5));
+    assert!(agent::later_time(Some(5), Some(3)) == Some(5));
+    assert!(agent::later_time(Some(3), Some(5)) == Some(5));
+    assert!(agent::later_time(Some(3), None) == Some(3));
+    assert!(agent::later_time(None, None) == None);
+    let mut host = fake(0, 250);
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.newest_next.push_back(Some(200));
+    host.newest_next.push_back(Some(200));
+    host.newest_next.push_back(Some(100));
+    host.end_at = Some(31_000);
+    let mut config = config_for("ready", "DONE");
+    config.turn.paste_after = 20_000;
+    let result = agent::run_session(&mut host, config, "prompt", "/tmp/no-answer", "work");
+    assert!(result.is_err());
+    assert!(host.looked == vec![
+        (0, "work".to_string()),
+        (15_000, "work".to_string()),
+        (30_000, "work".to_string()),
+    ]);
+    assert!(host.writes.len() == 4);
+    match host.writes.get(2) {
+        Some(pair) => assert!(pair.0 == b"prompt".to_vec()),
+        None => assert!(false),
+    }
+    match host.writes.get(3) {
+        Some(pair) => assert!(pair.0 == b"\r".to_vec()),
+        None => assert!(false),
+    }
+    assert!(host.write_times == vec![1250, 2250, 21_250, 22_250]);
+    assert!(host.closed == vec![10_000]);
+}
+
+fn newest_time_takes_the_newest_file_and_skips_folders_links_and_depth() {
+    let folder = temp_folder("scan");
+    let target = temp_folder("scan_target");
+    let base = format!("{folder}/base.txt");
+    write_timed(base.as_str(), "base", 5);
+    assert!(agent::newest_time(folder.as_str()) == Some(5_000_000_000));
+    for skipped in [".git", "node_modules", "build"].iter() {
+        let sub = format!("{folder}/{skipped}");
+        let _ = std::fs::create_dir_all(sub.as_str());
+        let file = format!("{sub}/new.txt");
+        write_timed(file.as_str(), "new", 20);
+    }
+    assert!(agent::newest_time(folder.as_str()) == Some(5_000_000_000));
+    let regular = format!("{folder}/regular");
+    let _ = std::fs::create_dir_all(regular.as_str());
+    let inside = format!("{regular}/inside.txt");
+    write_timed(inside.as_str(), "inside", 8);
+    assert!(agent::newest_time(folder.as_str()) == Some(8_000_000_000));
+    let deep = format!("{folder}/deep/1/2/3/4/5/6/7");
+    let _ = std::fs::create_dir_all(deep.as_str());
+    let at_eight = format!("{deep}/at_eight.txt");
+    write_timed(at_eight.as_str(), "at eight", 9);
+    let deeper = format!("{deep}/8");
+    let _ = std::fs::create_dir_all(deeper.as_str());
+    let at_nine = format!("{deeper}/at_nine.txt");
+    write_timed(at_nine.as_str(), "at nine", 30);
+    assert!(agent::newest_time(folder.as_str()) == Some(9_000_000_000));
+    let target_file = format!("{target}/target.txt");
+    write_timed(target_file.as_str(), "target", 40);
+    let link_file = format!("{folder}/link_file");
+    assert!(std::os::unix::fs::symlink(target_file.as_str(), link_file.as_str()).is_ok());
+    let link_folder = format!("{folder}/link_folder");
+    assert!(std::os::unix::fs::symlink(target.as_str(), link_folder.as_str()).is_ok());
+    assert!(agent::newest_time(folder.as_str()) == Some(9_000_000_000));
+    assert!(agent::newest_time(format!("{folder}_missing").as_str()) == None);
+    let empty_folder = temp_folder("scan_empty");
+    assert!(agent::newest_time(empty_folder.as_str()) == None);
+    let _ = std::fs::remove_dir_all(empty_folder.as_str());
+    let mut newest = Some(9_000_000_000u64);
+    let missing: std::io::Result<std::fs::Metadata> = Err(std::io::Error::from_raw_os_error(2));
+    agent::visit_entry(missing, "gone", "/tmp/gone", 0, &mut newest);
+    let missing_entry: std::io::Result<std::fs::DirEntry> = Err(std::io::Error::from_raw_os_error(2));
+    agent::visit_entry_result(missing_entry, folder.as_str(), 0, &mut newest);
+    assert!(newest == Some(9_000_000_000));
+    let _ = std::fs::remove_dir_all(folder.as_str());
+    let _ = std::fs::remove_dir_all(target.as_str());
+}
+
+fn done_moves_nonblank_part_and_closes_first() {
+    let folder = temp_folder("answer_part");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let _ = std::fs::write(part.as_str(), "the final answer\n");
+    let mut host = fake(0, 250);
+    host.answer_watch = answer.clone();
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.feed_at.push_back((2500, b"\r\nDONE".to_vec()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(text) => assert!(text == ""),
+        Err(_) => assert!(false),
+    }
+    assert!(host.closed == vec![10_000]);
+    assert!(host.part_at_close == Some(true));
+    assert!(std::fs::metadata(part.as_str()).is_err());
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "the final answer\n"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn done_prints_trimmed_screen_when_part_is_blank_or_missing() {
+    let empty = screen::Screen::new(4, 3);
+    assert!(agent::screen_text(&empty) == "");
+    let mut blanks = screen::Screen::new(4, 3);
+    blanks.feed(b"\r\n  \r\n");
+    assert!(agent::screen_text(&blanks) == "");
+    let mut sample = screen::Screen::new(10, 8);
+    sample.feed(b"\r\nfirst\r\nready\r\n\r\nlast\r\n\r\n");
+    assert!(agent::screen_text(&sample) == "first\nready\n\nlast");
+
+    let folder = temp_folder("answer_blank");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let _ = std::fs::write(part.as_str(), "  \n\t ");
+    let mut host = fake(0, 250);
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.feed_at.push_back((2500, b"\r\nDONE".to_vec()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(text) => assert!(text == "ready\nDONE"),
+        Err(_) => assert!(false),
+    }
+    assert!(host.closed == vec![10_000]);
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    assert!(std::fs::metadata(part.as_str()).is_ok());
+    let _ = std::fs::remove_dir_all(folder.as_str());
+
+    let folder = temp_folder("answer_missing");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let mut host = fake(0, 250);
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.feed_at.push_back((2500, b"\r\nDONE".to_vec()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(text) => assert!(text == "ready\nDONE"),
+        Err(_) => assert!(false),
+    }
+    assert!(host.closed == vec![10_000]);
+    assert!(std::fs::metadata(answer.as_str()).is_err());
+    assert!(std::fs::metadata(part.as_str()).is_err());
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn failure_keeps_answer_and_closes_terminal() {
+    let folder = temp_folder("failure_keeps");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let _ = std::fs::write(part.as_str(), "new answer");
+    let mut host = fake(0, 250);
+    host.reads.push_back((250, Some(b"screen line\r\n".to_vec())));
+    host.reads.push_back((250, Some(Vec::new())));
+    host.ended_next.push_back(Ok(Some(linux::End::Exited(7))));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("exit 7"));
+            assert!(message.contains("screen line"));
+        }
+    }
+    assert!(host.closed == vec![10_000]);
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(part.as_str()) {
+        Ok(text) => assert!(text == "new answer"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn write_and_ended_errors_close_and_return_the_error() {
+    let folder = temp_folder("write_fail");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let _ = std::fs::write(part.as_str(), "new answer");
+    let mut host = fake(0, 250);
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.write_error = Some("write failed: nothing was taken for 600000 ms".to_string());
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "write failed: nothing was taken for 600000 ms"),
+    }
+    assert!(host.closed == vec![10_000]);
+    assert!(host.writes.len() == 1);
+    match host.writes.get(0) {
+        Some(pair) => assert!(pair.1 == 600_000),
+        None => assert!(false),
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(part.as_str()) {
+        Ok(text) => assert!(text == "new answer"),
+        Err(_) => assert!(false),
+    }
+
+    let mut answers = fake(0, 250);
+    answers.reads.push_back((250, Some(b"\x1b[6n".to_vec())));
+    answers.write_error = Some("write failed: answers".to_string());
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut answers, config, "p", "/tmp/no-answer", folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "write failed: answers"),
+    }
+    assert!(answers.closed == vec![10_000]);
+    assert!(answers.writes.len() == 1);
+
+    let mut ended = fake(0, 250);
+    ended.reads.push_back((10, Some(Vec::new())));
+    ended.ended_next.push_back(Err("wait: 10".to_string()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut ended, config, "p", "/tmp/no-answer", folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "wait: 10"),
+    }
+    assert!(ended.closed == vec![10_000]);
+
+    let mut failed_tick = fake(0, 250);
+    let mut failed_config = config_for("ready", "DONE");
+    failed_config.turn.start_within = 0;
+    match agent::run_session(&mut failed_tick, failed_config, "p", "/tmp/no-answer", folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("not ready")),
+    }
+    assert!(failed_tick.closed == vec![10_000]);
+
+    let mut step_settings = config_for("ready", "DONE");
+    let mut step_turn = turn::Turn::new(step_settings.turn, "p", 0);
+    let mut step_screen = screen::Screen::new(20, 4);
+    let mut step_none = fake(0, 0);
+    assert!(agent::ended_step(&mut step_none, &mut step_turn, &mut step_screen, "/tmp/no-answer").is_none());
+    let mut step_some = fake(0, 0);
+    step_some.ended_next.push_back(Ok(Some(linux::End::Exited(5))));
+    match agent::ended_step(&mut step_some, &mut step_turn, &mut step_screen, "/tmp/no-answer") {
+        Some(Err(message)) => assert!(message.contains("exit 5")),
+        _ => assert!(false),
+    }
+    assert!(step_some.closed == vec![10_000]);
+    let mut step_err = fake(0, 0);
+    step_err.ended_next.push_back(Err("wait: direct".to_string()));
+    match agent::ended_step(&mut step_err, &mut step_turn, &mut step_screen, "/tmp/no-answer") {
+        Some(Err(message)) => assert!(message == "wait: direct"),
+        _ => assert!(false),
+    }
+    assert!(step_err.closed == vec![10_000]);
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn serve_reports_errors_and_keeps_answer() {
+    let folder = temp_folder("serve_errors");
+    let answer = format!("{folder}/answer.txt");
+    let prompt = format!("{folder}/prompt.txt");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+
+    let none: Vec<String> = Vec::new();
+    match agent::serve(&none) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("four")),
+    }
+    let one = vec!["a".to_string()];
+    match agent::serve(&one) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("four")),
+    }
+    let two = vec!["a".to_string(), "b".to_string()];
+    match agent::serve(&two) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("four")),
+    }
+    let three = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    match agent::serve(&three) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("four")),
+    }
+    let five = vec![
+        "a".to_string(),
+        "b".to_string(),
+        "c".to_string(),
+        "d".to_string(),
+        "e".to_string(),
+    ];
+    match agent::serve(&five) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("four")),
+    }
+
+    let missing = format!("{folder}/missing.settings");
+    let words = vec![missing, prompt.clone(), answer.clone(), folder.clone()];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("read settings")),
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+
+    let bad = format!("{folder}/bad.settings");
+    let _ = std::fs::write(bad.as_str(), "program p\n");
+    let words = vec![bad, prompt.clone(), answer.clone(), folder.clone()];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("ready")),
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+
+    let good = format!("{folder}/good.settings");
+    let _ = std::fs::write(good.as_str(), "program /no/such/program\nready r\n");
+    let words = vec![
+        good.clone(),
+        "relative/prompt".to_string(),
+        answer.clone(),
+        folder.clone(),
+    ];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("prompt")),
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(part.as_str(), "stale");
+    let words = vec![good, prompt, answer.clone(), folder.clone()];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("program")),
+    }
+    assert!(std::fs::metadata(part.as_str()).is_err());
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn real_agent_script_answer_file_is_used_and_terminal_is_closed() {
+    let folder = temp_folder("real_answer");
+    let script_path = format!("{folder}/agent.sh");
+    let script = "#!/bin/sh
+stty -icanon -echo min 1 time 0
+pwd > ./side_pwd.txt
+echo $$ > ./side_pid.txt
+sel=0
+printf '\\033[2J\\033[H'
+printf 'Boot menu\\n'
+printf '\\342\\235\\257 1. No\\n  2. Yes\\n'
+while :; do
+  key=$(dd bs=1 count=1 2>/dev/null)
+  esc=$(printf '\\033')
+  if [ -z \"$key\" ]; then
+    if [ \"$sel\" = \"1\" ]; then
+      break
+    fi
+  elif [ \"$key\" = \"$esc\" ]; then
+    b=$(dd bs=1 count=1 2>/dev/null)
+    c=$(dd bs=1 count=1 2>/dev/null)
+    if [ \"$b\" = \"[\" ] && [ \"$c\" = \"B\" ]; then
+      sel=1
+      printf '\\033[2J\\033[H'
+      printf 'Boot menu\\n'
+      printf '  1. No\\n\\342\\235\\257 2. Yes\\n'
+    fi
+  fi
+done
+printf 'menu yes\\n' > ./side_menu.txt
+printf '\\033[2J\\033[H'
+printf 'READY\\n'
+IFS= read -r q
+printf '%s\\n' \"$q\" > ./side_question.txt
+part=${q#*into the file \\\"}
+part=${part%%\\\"*}
+word=${q#*word \\\"}
+word=${word%%\\\"*}
+printf '%s\\n' \"$part\" > ./side_part_path.txt
+printf '%s\\n' \"$word\" > ./side_word.txt
+if [ -e \"$part\" ]; then
+  printf 'present\\n' > ./side_part.txt
+else
+  printf 'absent\\n' > ./side_part.txt
+fi
+printf 'esc to interrupt\\n'
+printf 'esc shown\\n' > ./side_esc.txt
+sleep 1
+printf 'the real answer\\n' > \"$part\"
+printf '\\033[2J\\033[H%s\\n' \"$word\"
+printf 'word shown\\n' > ./side_word_shown.txt
+while :; do
+  sleep 10
+done
+";
+    let _ = std::fs::write(script_path.as_str(), script);
+    let prompt = format!("{folder}/prompt.txt");
+    let _ = std::fs::write(prompt.as_str(), "do the thing");
+    let answer = format!("{folder}/answer.txt");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(part.as_str(), "stale answer");
+    let settings = format!("{folder}/settings.txt");
+    let settings_text = format!(
+        "program /bin/sh {script_path}\nready READY\ndialog Boot menu => choose Yes\nlast-word LUCITASKDONE\nsettle 1\n"
+    );
+    let _ = std::fs::write(settings.as_str(), settings_text.as_str());
+    let words = vec![settings, prompt.clone(), answer.clone(), folder.clone()];
+    let result = agent::serve(&words);
+    match result {
+        Ok(text) => assert!(text == ""),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "the real answer\n"),
+        Err(_) => assert!(false),
+    }
+    assert!(std::fs::metadata(part.as_str()).is_err());
+    match std::fs::read_to_string(format!("{folder}/side_pwd.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == folder.as_str()),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_part.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == "absent"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_menu.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == "menu yes"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_question.txt").as_str()) {
+        Ok(text) => {
+            assert!(text.contains(prompt.as_str()));
+            assert!(text.contains(part.as_str()));
+        }
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_part_path.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == part.as_str()),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_word.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == "LUCITASKDONE"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_esc.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == "esc shown"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_word_shown.txt").as_str()) {
+        Ok(text) => assert!(text.trim() == "word shown"),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(format!("{folder}/side_pid.txt").as_str()) {
+        Ok(text) => {
+            let pid = text.trim();
+            assert!(!pid.is_empty());
+            assert!(std::fs::metadata(format!("/proc/{pid}").as_str()).is_err());
+        }
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn real_agent_script_ending_with_3_fails_and_keeps_answer() {
+    let folder = temp_folder("real_exit");
+    let script_path = format!("{folder}/agent.sh");
+    let script = "#!/bin/sh
+printf 'the program stops here\\n'
+exit 3
+";
+    let _ = std::fs::write(script_path.as_str(), script);
+    let prompt = format!("{folder}/prompt.txt");
+    let _ = std::fs::write(prompt.as_str(), "do the thing");
+    let answer = format!("{folder}/answer.txt");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let settings = format!("{folder}/settings.txt");
+    let settings_text = format!(
+        "program /bin/sh {script_path}\nready READY\nlast-word LUCITASKDONE\nsettle 1\n"
+    );
+    let _ = std::fs::write(settings.as_str(), settings_text.as_str());
+    let words = vec![settings, prompt, answer.clone(), folder.clone()];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("the program ended before the turn was over"));
+            assert!(message.contains("exit 3"));
+            assert!(message.contains("the program stops here"));
+        }
+    }
+    match std::fs::read_to_string(answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
 }

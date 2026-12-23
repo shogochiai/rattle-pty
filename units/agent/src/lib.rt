@@ -3,4 +3,7 @@
 #![dialect(Rust)]
 
 pub mod agent;
-pub use agent::{question, read_settings, Config};
+pub use agent::{
+    drain_after_end, ended_result, ended_step, end_reason, is_newer, later_time, newest_time, program_for, question,
+    read_more, read_settings, run_session, screen_text, serve, visit_entry, visit_entry_result, Config, Host,
+};

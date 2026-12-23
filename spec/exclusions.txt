@@ -2,3 +2,8 @@
 exact rules::rules::is_state_row entry [0:1] return :: no input takes it; is_working passes only nonblank rows to is_state_row, so its row is never empty
 exact rules::rules::usage_choice entry [0:1,3:0,4:0] return :: no input takes it; skipping the loop leaves both rows absent, so the switch row cannot be present
 exact rules::rules::usage_choice entry [0:1,3:0,4:1] return :: no input takes it; skipping the loop leaves both rows absent, so the switch row cannot be present
+prefix pty_agent::main entry :: It reads the process's arguments and ends the process, so no test can run it. What it does is in agent::serve.
+exact global::extern-allocate entry [] return :: It leads from a linked program to its allocator. The recorder allocates, too, so the compiler puts no calls that record paths into it.
+exact global::extern-allocate_zeroed entry [] return :: It leads from a linked program to its allocator. The recorder allocates, too, so the compiler puts no calls that record paths into it.
+exact global::extern-deallocate entry [] return :: It leads from a linked program to its allocator. The recorder allocates, too, so the compiler puts no calls that record paths into it.
+exact global::extern-reallocate entry [] return :: It leads from a linked program to its allocator. The recorder allocates, too, so the compiler puts no calls that record paths into it.

@@ -99,6 +99,7 @@ impl Turn {
     }
 
     /// Takes what is told and gives the one act to do now, if any.
+    #[inline(never)]
     pub fn tell(&mut self, told: Told, screen: &Screen, now: u64) -> Option<Act> {
         if self.finished {
             return None;

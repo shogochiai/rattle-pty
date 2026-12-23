@@ -1,7 +1,8 @@
 //! Reading a session's settings from text and writing the question that starts the session.
 
 use rules::{Answer, Dialog};
-use turn::Settings;
+use screen::Screen;
+use turn::{Act, Settings, Told, Turn};
 
 /// The settings of one session: the command line, the screen size and the session's turn settings.
 pub struct Config {
@@ -225,4 +226,524 @@ pub fn question(prompt: &str, answer: &str, last_word: &str) -> Result<String, S
     Ok(format!(
         "Read the file \"{prompt}\" and do what it says. Write your answer into the file \"{answer}.part\", with nothing else in it. When that file is complete, end your reply with the word \"{last_word}\" alone on its last line, without the quotes."
     ))
+}
+
+/// The operations of a real terminal and its surroundings that the session loop uses; tests play these with numbers.
+pub trait Host {
+    /// Milliseconds since the session started, from a clock that never goes back.
+    fn now(&mut self) -> u64;
+
+    /// Reads what the program wrote, waiting at most this long: an empty list when nothing came in time, and
+    /// nothing when nothing more will come.
+    fn read(&mut self, most_millis: u64) -> Option<Vec<u8>>;
+
+    /// Writes all these bytes, giving up with an error when nothing was taken for this many milliseconds.
+    #[inline(never)]
+    fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String>;
+
+    /// Whether the program has ended, without waiting, and how it ended.
+    #[inline(never)]
+    fn ended(&mut self) -> Result<Option<linux::End>, String>;
+
+    /// The newest modification time, in nanoseconds, of a file below this folder, if there is one.
+    fn newest_time(&mut self, folder: &str) -> Option<u64>;
+
+    /// Ends the program and all that it started, waiting at most this long after the signal 15.
+    #[inline(never)]
+    fn close(&mut self, most_millis: u64);
+}
+
+/// A real terminal behind the trait, with a clock that starts when it does.
+struct Live {
+    terminal: terminal::Terminal,
+    started: std::time::Instant,
+}
+
+impl Live {
+    /// Starts a program in a real terminal of its own.
+    fn start(program: &process::Program, columns: u16, rows: u16) -> Result<Live, String> {
+        match terminal::Terminal::start(program, columns, rows) {
+            Ok(terminal) => Ok(Live { terminal, started: std::time::Instant::now() }),
+            Err(message) => Err(message),
+        }
+    }
+}
+
+impl Host for Live {
+    /// Milliseconds since this terminal's session started.
+    #[inline(never)]
+    fn now(&mut self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Reads what the program wrote, waiting at most this long.
+    #[inline(never)]
+    fn read(&mut self, most_millis: u64) -> Option<Vec<u8>> {
+        self.terminal.read(most_millis)
+    }
+
+    /// Writes all these bytes, giving up with an error when nothing was taken for this many milliseconds.
+    fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
+        self.terminal.write(bytes, most_millis)
+    }
+
+    /// Whether the program has ended, without waiting, and how it ended.
+    fn ended(&mut self) -> Result<Option<linux::End>, String> {
+        self.terminal.ended()
+    }
+
+    /// The newest modification time of a file below this folder.
+    #[inline(never)]
+    fn newest_time(&mut self, folder: &str) -> Option<u64> {
+        newest_time(folder)
+    }
+
+    /// Ends the program and all that it started, waiting at most this long after the signal 15.
+    fn close(&mut self, most_millis: u64) {
+        self.terminal.close_borrowed(most_millis);
+    }
+}
+
+fn tick_millis() -> u64 {
+    250
+}
+
+fn read_limit_millis() -> u64 {
+    250
+}
+
+fn write_limit_millis() -> u64 {
+    600_000
+}
+
+fn look_interval_millis() -> u64 {
+    15_000
+}
+
+fn close_limit_millis() -> u64 {
+    10_000
+}
+
+fn max_folder_depth() -> usize {
+    8
+}
+
+/// The names and fences a session's program gets: its words, the folder, the child-safe names and no fence.
+#[inline(never)]
+pub fn program_for(config: &Config, folder: &str) -> process::Program {
+    process::Program {
+        words: config.program.clone(),
+        folder: folder.to_string(),
+        names: rules::child_names(&process::own_names()),
+        fence: None,
+    }
+}
+
+/// How a program ended, as the sentence fragment that a failure gives.
+#[inline(never)]
+pub fn end_reason(end: &linux::End) -> String {
+    match end {
+        linux::End::Exited(code) => format!("exit {code}"),
+        linux::End::Killed(signal) => format!("signal {signal}"),
+    }
+}
+
+/// Whether a newer look at the folder has moved on from the time before it.
+#[inline(never)]
+pub fn is_newer(previous: Option<u64>, current: Option<u64>) -> bool {
+    match current {
+        None => false,
+        Some(new) => match previous {
+            None => true,
+            Some(old) => new > old,
+        },
+    }
+}
+
+/// The later of two times, where either or both may be absent.
+#[inline(never)]
+pub fn later_time(current: Option<u64>, candidate: Option<u64>) -> Option<u64> {
+    match candidate {
+        Some(time) => match current {
+            Some(old) => {
+                if time > old {
+                    Some(time)
+                } else {
+                    Some(old)
+                }
+            }
+            None => Some(time),
+        },
+        None => current,
+    }
+}
+
+/// The newest modification time, in nanoseconds, of a file below the folder, if there is one.
+#[inline(never)]
+pub fn newest_time(folder: &str) -> Option<u64> {
+    let mut newest: Option<u64> = None;
+    walk_folder(folder, 0, &mut newest);
+    newest
+}
+
+#[inline(never)]
+fn walk_folder(folder: &str, depth: usize, newest: &mut Option<u64>) {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for result in entries {
+        visit_entry_result(result, folder, depth, newest);
+    }
+}
+
+/// Visits one directory entry, passing over one that can't be read, and gives its name and metadata to the folder scan.
+#[inline(never)]
+pub fn visit_entry_result(
+    result: std::io::Result<std::fs::DirEntry>,
+    folder: &str,
+    depth: usize,
+    newest: &mut Option<u64>,
+) {
+    let entry = match result {
+        Ok(entry) => entry,
+        Err(_) => return,
+    };
+    let name = entry.file_name().to_string_lossy().to_string();
+    let path = format!("{folder}/{name}");
+    visit_entry(entry.metadata(), name.as_str(), path.as_str(), depth, newest);
+}
+
+/// Visits one entry's metadata: goes into a folder that isn't skipped and isn't too deep, and takes a file's time,
+/// passing over an entry that can't be read.
+#[inline(never)]
+pub fn visit_entry(
+    result: std::io::Result<std::fs::Metadata>,
+    name: &str,
+    path: &str,
+    depth: usize,
+    newest: &mut Option<u64>,
+) {
+    let _ = result.ok().map(|metadata| visit_metadata(&metadata, name, path, depth, newest));
+}
+
+#[inline(never)]
+fn visit_metadata(
+    metadata: &std::fs::Metadata,
+    name: &str,
+    path: &str,
+    depth: usize,
+    newest: &mut Option<u64>,
+) {
+    if metadata.is_dir() {
+        recurse_folder(name, path, depth, newest);
+    } else if metadata.is_file() {
+        *newest = later_time(*newest, file_time(metadata));
+    }
+}
+
+#[inline(never)]
+fn recurse_folder(name: &str, path: &str, depth: usize, newest: &mut Option<u64>) {
+    if depth >= max_folder_depth() || is_skipped_folder(name) {
+        return;
+    }
+    walk_folder(path, depth.saturating_add(1), newest);
+}
+
+#[inline(never)]
+fn is_skipped_folder(name: &str) -> bool {
+    [".git", "node_modules", "build"].contains(&name)
+}
+
+#[inline(never)]
+fn file_time(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+}
+
+/// The last screen's rows without the blank ones at the start and at the end, one on each line.
+#[inline(never)]
+pub fn screen_text(screen: &Screen) -> String {
+    let rows = screen.rows();
+    let start = rows.iter().position(|row| !row.trim().is_empty());
+    let end = rows.iter().rposition(|row| !row.trim().is_empty()).unwrap_or(0);
+    match start {
+        Some(first) => rows.get(first..=end).map(|kept| kept.join("\n")).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+/// Turns ANSWER.part into ANSWER when it holds more than blanks and gives nothing, or gives the trimmed screen.
+#[inline(never)]
+fn write_answer(answer: &str, screen: &Screen) -> String {
+    let part = format!("{answer}.part");
+    std::fs::read_to_string(part.as_str())
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+        .map(|_| {
+            let _ = std::fs::rename(part.as_str(), answer);
+            String::new()
+        })
+        .unwrap_or_else(|| screen_text(screen))
+}
+
+#[inline(never)]
+fn write_answers<T: Host>(host: &mut T, screen: &mut Screen) -> Result<(), String> {
+    let answers = screen.answers();
+    if answers.is_empty() {
+        return Ok(());
+    }
+    host.write(answers.as_slice(), write_limit_millis())
+}
+
+#[inline(never)]
+fn stop_with<T: Host>(host: &mut T, error: String) -> Result<String, String> {
+    host.close(close_limit_millis());
+    Err(error)
+}
+
+#[inline(never)]
+fn write_act<T: Host>(host: &mut T, bytes: &[u8]) -> Option<Result<String, String>> {
+    host.write(bytes, write_limit_millis()).err().map(|error| stop_with(host, error))
+}
+
+/// The outcome after an end was told to the turn: its failure sentence, or the end's reason when the turn had none.
+#[inline(never)]
+pub fn ended_result<T: Host>(
+    host: &mut T,
+    act: Option<Act>,
+    screen: &Screen,
+    answer: &str,
+    reason: String,
+) -> Result<String, String> {
+    let message = match &act {
+        Some(Act::Failed(message)) => message.clone(),
+        _ => reason.clone(),
+    };
+    host.close(close_limit_millis());
+    let _ = (screen, answer);
+    Err(message)
+}
+
+/// Reads one more nonempty piece after the end, or nothing when the wait was empty or nothing more will come.
+#[inline(never)]
+pub fn read_more<T: Host>(host: &mut T) -> Option<Vec<u8>> {
+    host.read(read_limit_millis()).filter(|bytes| !bytes.is_empty())
+}
+
+/// Reads what is still to come after the program ended, until nothing came or nothing more will come.
+#[inline(never)]
+pub fn drain_after_end<T: Host>(host: &mut T, screen: &mut Screen) {
+    while let Some(bytes) = read_more(host) {
+        screen.feed(bytes.as_slice());
+    }
+}
+
+#[inline(never)]
+fn read_step<T: Host>(host: &mut T, screen: &mut Screen, can_read: &mut bool) -> Option<Result<String, String>> {
+    if !*can_read {
+        return None;
+    }
+    match host.read(read_limit_millis()) {
+        Some(bytes) => {
+            if !bytes.is_empty() {
+                screen.feed(bytes.as_slice());
+                match write_answers(host, screen) {
+                    Ok(()) => None,
+                    Err(error) => Some(stop_with(host, error)),
+                }
+            } else {
+                None
+            }
+        }
+        None => {
+            *can_read = false;
+            None
+        }
+    }
+}
+
+/// Tells the turn that the program ended when it has, after reading what is still to come.
+#[inline(never)]
+fn ended_finished<T: Host>(
+    host: &mut T,
+    end: linux::End,
+    turn: &mut Turn,
+    screen: &mut Screen,
+    answer: &str,
+) -> Option<Result<String, String>> {
+    drain_after_end(host, screen);
+    let reason = end_reason(&end);
+    let act = turn.tell(Told::Ended(reason.clone()), screen, host.now());
+    Some(ended_result(host, act, screen, answer, reason))
+}
+
+#[inline(never)]
+pub fn ended_step<T: Host>(
+    host: &mut T,
+    turn: &mut Turn,
+    screen: &mut Screen,
+    answer: &str,
+) -> Option<Result<String, String>> {
+    match host.ended() {
+        Err(error) => Some(stop_with(host, error)),
+        Ok(option) => match option {
+            Some(end) => ended_finished(host, end, turn, screen, answer),
+            None => None,
+        },
+    }
+}
+
+#[inline(never)]
+fn look_step<T: Host>(
+    host: &mut T,
+    turn: &mut Turn,
+    screen: &Screen,
+    folder: &str,
+    newest: &mut Option<u64>,
+    next_look: &mut u64,
+) {
+    let now = host.now();
+    if now < *next_look {
+        return;
+    }
+    let current = host.newest_time(folder);
+    let changed = is_newer(*newest, current);
+    *newest = current;
+    *next_look = now.saturating_add(look_interval_millis());
+    if changed {
+        let _ = turn.tell(Told::Changed, screen, now);
+    }
+}
+
+#[inline(never)]
+fn tick_step<T: Host>(
+    host: &mut T,
+    turn: &mut Turn,
+    screen: &Screen,
+    answer: &str,
+    next_tick: &mut u64,
+) -> Option<Result<String, String>> {
+    let now = host.now();
+    if now < *next_tick {
+        return None;
+    }
+    *next_tick = now.saturating_add(tick_millis());
+    let act = turn.tell(Told::Tick, screen, now);
+    match &act {
+        None => None,
+        Some(Act::Write(bytes)) => write_act(host, bytes.as_slice()),
+        Some(Act::Done) => {
+            host.close(close_limit_millis());
+            Some(Ok(write_answer(answer, screen)))
+        }
+        Some(Act::Failed(message)) => {
+            host.close(close_limit_millis());
+            Some(Err(message.clone()))
+        }
+    }
+}
+
+#[inline(never)]
+fn step_session<T: Host>(
+    host: &mut T,
+    turn: &mut Turn,
+    screen: &mut Screen,
+    answer: &str,
+    folder: &str,
+    can_read: &mut bool,
+    newest: &mut Option<u64>,
+    next_look: &mut u64,
+    next_tick: &mut u64,
+) -> Option<Result<String, String>> {
+    match read_step(host, screen, can_read) {
+        Some(result) => return Some(result),
+        None => {}
+    }
+    match ended_step(host, turn, screen, answer) {
+        Some(result) => return Some(result),
+        None => {}
+    }
+    look_step(host, turn, screen, folder, newest, next_look);
+    match tick_step(host, turn, screen, answer, next_tick) {
+        Some(result) => return Some(result),
+        None => {}
+    }
+    None
+}
+
+/// Runs a session against a host: reads the program, ticks every 250 ms, looks for changes every 15 s, and
+/// closes the terminal before giving the answer or the failure.
+pub fn run_session<T: Host>(
+    host: &mut T,
+    config: Config,
+    prompt: &str,
+    answer: &str,
+    folder: &str,
+) -> Result<String, String> {
+    let mut screen = Screen::new(config.columns as usize, config.rows as usize);
+    let start = host.now();
+    let mut turn = Turn::new(config.turn, prompt, start);
+    let mut newest = host.newest_time(folder);
+    let mut next_look = start.saturating_add(look_interval_millis());
+    let mut next_tick = start.saturating_add(tick_millis());
+    let mut can_read = true;
+    loop {
+        match step_session(
+            host,
+            &mut turn,
+            &mut screen,
+            answer,
+            folder,
+            &mut can_read,
+            &mut newest,
+            &mut next_look,
+            &mut next_tick,
+        ) {
+            Some(result) => return result,
+            None => {}
+        }
+    }
+}
+
+/// Reads the settings, writes the question and runs the session for these four arguments: settings, prompt,
+/// answer and folder.
+pub fn serve(words: &[String]) -> Result<String, String> {
+    let (settings_path, prompt_path, answer_path, folder) = four_words(words)?;
+    let config = load_config(settings_path.as_str())?;
+    let prompt = question(prompt_path.as_str(), answer_path.as_str(), config.turn.last_word.as_str())?;
+    let part = format!("{answer_path}.part");
+    let _ = std::fs::remove_file(part.as_str());
+    let program = program_for(&config, folder.as_str());
+    let columns = config.columns;
+    let rows = config.rows;
+    let mut host = match Live::start(&program, columns, rows) {
+        Ok(host) => host,
+        Err(error) => return Err(error),
+    };
+    run_session(&mut host, config, prompt.as_str(), answer_path.as_str(), folder.as_str())
+}
+
+#[inline(never)]
+fn four_words(words: &[String]) -> Result<(String, String, String, String), String> {
+    match (words.get(0), words.get(1), words.get(2), words.get(3), words.get(4)) {
+        (Some(settings), Some(prompt), Some(answer), Some(folder), None) => Ok((
+            settings.clone(),
+            prompt.clone(),
+            answer.clone(),
+            folder.clone(),
+        )),
+        _ => Err("expected four arguments: SETTINGS PROMPT ANSWER FOLDER".to_string()),
+    }
+}
+
+#[inline(never)]
+fn load_config(path: &str) -> Result<Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => read_settings(text.as_str()),
+        Err(error) => Err(format!("read settings {path}: {error}")),
+    }
 }

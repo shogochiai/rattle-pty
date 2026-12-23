@@ -220,6 +220,11 @@ impl Terminal {
         self.cleanup(most_millis, true);
     }
 
+    /// Ends the same program and marked processes as `close`, while keeping this value for its owner.
+    pub fn close_borrowed(&mut self, most_millis: u64) {
+        self.cleanup(most_millis, true);
+    }
+
     fn wait_grace(&self, most_millis: u64) {
         let beginning = Instant::now();
         loop {
