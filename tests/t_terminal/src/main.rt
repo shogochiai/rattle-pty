@@ -1,0 +1,1246 @@
+//! A terminal of a program's own, with a shell in it, read and written as a person's terminal is.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use screen::Screen;
+use terminal::Terminal;
+use std::time::{Duration, Instant};
+
+fn main() {
+    names_for_a_terminal_program_are_chosen();
+    a_terminal_mark_is_made_of_number_and_time();
+    two_terminals_have_marks_of_their_own();
+    start_steps_name_the_first_failure();
+    a_terminal_starts_with_its_size_and_terminal();
+    a_missing_program_is_an_error_that_names_it();
+    a_fenced_program_still_starts_in_the_terminal();
+    read_waits_for_what_the_program_writes();
+    read_gives_an_empty_list_when_nothing_comes();
+    read_gives_what_came_before_the_end_and_then_nothing();
+    what_a_program_draws_is_given_to_a_screen();
+    written_text_is_echoed_and_read();
+    raw_terminal_carries_a_megabyte_a_whole();
+    cooked_terminal_drops_beyond_a_line();
+    write_gives_up_when_nothing_is_taken();
+    write_fails_when_nobody_has_the_terminal_open();
+    write_fails_when_the_program_closes_mid_write();
+    write_fails_when_already_full_and_the_terminal_closes();
+    ended_does_not_wait_for_a_running_program();
+    ended_tells_an_exit_code_from_a_signal();
+    ended_kills_what_is_left_of_the_group();
+    ended_keeps_its_answer();
+    ended_reports_the_wait_result();
+    ended_kills_the_group_before_it_waits();
+    close_kills_the_program_group_and_waits();
+    close_kills_a_marked_detached_process();
+    drop_kills_a_marked_detached_process();
+    close_leaves_an_unmarked_process_outside_the_group();
+    close_kills_an_unmarked_group_member();
+    close_gives_signal_fifteen_and_the_program_writes_a_file();
+    close_sends_nine_after_the_limit_to_a_program_that_ignores_fifteen();
+    close_after_ended_only_counts_the_mark();
+    drop_sends_no_signal_fifteen();
+    a_marked_process_gets_signal_fifteen();
+    close_kills_a_process_spawned_by_a_target();
+    the_search_waits_and_stops_at_its_limits();
+    the_search_repeats_while_it_finds_a_target();
+    the_environment_mark_is_a_whole_entry();
+    any_target_must_be_marked_and_running();
+}
+
+fn own_names_with(extra: &[&str]) -> Vec<String> {
+    let mut names = process::own_names();
+    names.push("TERM=linux".to_string());
+    for item in extra.iter() {
+        names.push((*item).to_string());
+    }
+    names
+}
+
+fn shell_program(command: &str) -> process::Program {
+    process::Program {
+        words: vec!["/bin/sh".to_string(), "-c".to_string(), command.to_string()],
+        folder: "/tmp".to_string(),
+        names: own_names_with(&[]),
+        fence: None,
+    }
+}
+
+fn with_shell(command: &str, work: impl FnOnce(Terminal)) {
+    match Terminal::start(&shell_program(command), 80, 24) {
+        Ok(term) => work(term),
+        Err(_) => assert!(false),
+    }
+}
+
+fn as_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn numbers_in(text: &str) -> Vec<i32> {
+    text.split_whitespace().filter_map(|word| word.parse::<i32>().ok()).collect()
+}
+
+fn first_number(bytes: &[u8]) -> i32 {
+    let text = as_text(bytes);
+    match numbers_in(text.as_str()).first().copied() {
+        Some(number) => number,
+        None => {
+            assert!(false);
+            0
+        }
+    }
+}
+
+fn first_line_numbers(bytes: &[u8]) -> Vec<i32> {
+    let text = as_text(bytes);
+    let line = match text.lines().next() {
+        Some(line) => line,
+        None => "",
+    };
+    numbers_in(line)
+}
+
+fn read_until(term: &mut Terminal, needle: &[u8]) -> Vec<u8> {
+    let beginning = Instant::now();
+    let mut got: Vec<u8> = Vec::new();
+    while !contains(&got, needle) && beginning.elapsed().as_millis() < 60_000 {
+        match term.read(50) {
+            Some(bytes) => got.extend(bytes.iter().copied()),
+            None => break,
+        }
+    }
+    assert!(contains(&got, needle));
+    got
+}
+
+fn read_some_until(term: &mut Terminal, want: usize) -> Vec<u8> {
+    let beginning = Instant::now();
+    let mut got: Vec<u8> = Vec::new();
+    while got.len() < want && beginning.elapsed().as_millis() < 60_000 {
+        match term.read(50) {
+            Some(bytes) => got.extend(bytes.iter().copied()),
+            None => break,
+        }
+    }
+    assert!(got.len() >= want);
+    got
+}
+
+fn read_until_none(term: &mut Terminal) -> Vec<u8> {
+    let beginning = Instant::now();
+    let mut got: Vec<u8> = Vec::new();
+    while beginning.elapsed().as_millis() < 60_000 {
+        match term.read(50) {
+            Some(bytes) => got.extend(bytes.iter().copied()),
+            None => return got,
+        }
+    }
+    assert!(false);
+    got
+}
+
+fn wait_ended(term: &mut Terminal) -> linux::End {
+    let beginning = Instant::now();
+    while beginning.elapsed().as_millis() < 60_000 {
+        match term.ended() {
+            Ok(Some(end)) => return end,
+            Ok(None) => {}
+            Err(_) => {
+                assert!(false);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(false);
+    linux::End::Exited(0)
+}
+
+fn process_gone(pid: i32) -> bool {
+    match std::fs::read(format!("/proc/{pid}/cmdline")) {
+        Ok(bytes) => bytes.is_empty(),
+        Err(_) => true,
+    }
+}
+
+fn wait_gone(pid: i32) {
+    let beginning = Instant::now();
+    while !process_gone(pid) && beginning.elapsed().as_millis() < 60_000 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(process_gone(pid));
+}
+
+fn wait_file_text(path: &str) -> String {
+    let beginning = Instant::now();
+    let mut text = String::new();
+    while text.is_empty() && beginning.elapsed().as_millis() < 60_000 {
+        text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => String::new(),
+        };
+        if text.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(!text.is_empty());
+    text
+}
+
+fn is_reaped(pid: i32) -> bool {
+    let path = format!("/proc/{pid}/stat");
+    std::fs::metadata(path.as_str()).is_err()
+}
+
+fn null_end() -> Option<std::os::fd::OwnedFd> {
+    match std::fs::OpenOptions::new().read(true).open("/dev/null") {
+        Ok(file) => Some(std::os::fd::OwnedFd::from(file)),
+        Err(_) => None,
+    }
+}
+
+fn current_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
+fn names_for_a_terminal_program_are_chosen() {
+    let names = vec![
+        "A=1".to_string(),
+        "TERM=linux".to_string(),
+        "B=2".to_string(),
+        "RATTLE_PTY_SESSION=old".to_string(),
+    ];
+    let made = terminal::child_names(&names, "new");
+    assert!(made == vec![
+        "A=1".to_string(),
+        "B=2".to_string(),
+        "TERM=xterm-256color".to_string(),
+        "RATTLE_PTY_SESSION=new".to_string(),
+    ]);
+    let bare = terminal::child_names(&["X=y".to_string()], "m");
+    assert!(bare == vec![
+        "X=y".to_string(),
+        "TERM=xterm-256color".to_string(),
+        "RATTLE_PTY_SESSION=m".to_string(),
+    ]);
+    let program = process::Program {
+        words: vec!["prog".to_string(), "arg".to_string()],
+        folder: "/tmp".to_string(),
+        names: names.clone(),
+        fence: Some(process::Fence {
+            reads: vec!["/reads".to_string()],
+            changes: vec!["/changes".to_string()],
+        }),
+    };
+    let copied = terminal::program_for_terminal(&program, "mk");
+    assert!(copied.words == program.words);
+    assert!(copied.folder == "/tmp");
+    assert!(copied.names == vec![
+        "A=1".to_string(),
+        "B=2".to_string(),
+        "TERM=xterm-256color".to_string(),
+        "RATTLE_PTY_SESSION=mk".to_string(),
+    ]);
+    match &copied.fence {
+        Some(fence) => {
+            assert!(fence.reads == vec!["/reads".to_string()]);
+            assert!(fence.changes == vec!["/changes".to_string()]);
+        }
+        None => assert!(false),
+    }
+    let bare_program = process::Program {
+        words: program.words.clone(),
+        folder: "/tmp".to_string(),
+        names: program.names.clone(),
+        fence: None,
+    };
+    let copied_bare = terminal::program_for_terminal(&bare_program, "mk");
+    match copied_bare.fence {
+        Some(_) => assert!(false),
+        None => {}
+    }
+    assert!(copied_bare.words == program.words);
+}
+
+fn a_terminal_mark_is_made_of_number_and_time() {
+    assert!(terminal::session_mark(12, 345) == "12:345");
+    assert!(terminal::session_mark(12, 345) != terminal::session_mark(12, 346));
+    assert!(terminal::session_mark(13, 345) != terminal::session_mark(12, 345));
+    let mark = terminal::session_mark(98, 7654);
+    assert!(mark.contains("98"));
+    assert!(mark.contains("7654"));
+    let before = current_nanos();
+    let mut actual = String::new();
+    with_shell("echo $RATTLE_PTY_SESSION; sleep 1000", |mut term| {
+        let got = read_until(&mut term, b"\n");
+        actual = as_text(&got).trim().to_string();
+        term.close(500);
+    });
+    let after = current_nanos();
+    match actual.split_once(':') {
+        Some((number, time)) => {
+            assert!(number == std::process::id().to_string());
+            match time.parse::<u128>() {
+                Ok(nanos) => {
+                    assert!(nanos >= before);
+                    assert!(nanos <= after);
+                    assert!(nanos > 1_000_000_000_000_000_000u128);
+                }
+                Err(_) => assert!(false),
+            }
+        }
+        None => assert!(false),
+    }
+}
+
+fn two_terminals_have_marks_of_their_own() {
+    let mut first = String::new();
+    with_shell("echo $RATTLE_PTY_SESSION; sleep 1000", |mut term| {
+        let got = read_until(&mut term, b"\n");
+        first = as_text(&got).trim().to_string();
+        term.close(500);
+    });
+    let mut second = String::new();
+    with_shell("echo $RATTLE_PTY_SESSION; sleep 1000", |mut term| {
+        let got = read_until(&mut term, b"\n");
+        second = as_text(&got).trim().to_string();
+        term.close(500);
+    });
+    assert!(!first.is_empty());
+    assert!(!second.is_empty());
+    assert!(first != second);
+    let prefix = format!("{}:", std::process::id());
+    assert!(first.starts_with(prefix.as_str()));
+    assert!(second.starts_with(prefix.as_str()));
+}
+
+fn start_steps_name_the_first_failure() {
+    assert!(terminal::number_parts(Ok(7)) == (7, 0));
+    assert!(terminal::number_parts(Err(13)) == (0, 13));
+    let steps = [
+        ("unlock_terminal", 0),
+        ("terminal_number", 0),
+        ("set_size", 0),
+    ];
+    let failed = [
+        ("unlock_terminal", 0),
+        ("terminal_number", 13),
+        ("set_size", 0),
+    ];
+    let later = [("unlock_terminal", 1), ("terminal_number", 13)];
+    match terminal::start_result(
+        Some("No such file or directory (os error 2)".to_string()),
+        &failed,
+        Err("unused".to_string()),
+    ) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("open /dev/ptmx"));
+            assert!(message.contains("No such file"));
+        }
+    }
+    match terminal::start_result(None, &failed, Err("unused".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "terminal_number: 13"),
+    }
+    match terminal::start_result(None, &steps, Err("program not found: nope".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("start program"));
+            assert!(message.contains("program not found: nope"));
+        }
+    }
+    let end = match std::fs::OpenOptions::new().read(true).open("/dev/null") {
+        Ok(file) => std::os::fd::OwnedFd::from(file),
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    match terminal::start_result(None, &steps, Ok(process::Started { number: 5, end })) {
+        Ok(started) => assert!(started.number == 5),
+        Err(_) => assert!(false),
+    }
+    let end_again = match std::fs::OpenOptions::new().read(true).open("/dev/null") {
+        Ok(file) => std::os::fd::OwnedFd::from(file),
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    match terminal::start_result(None, &failed, Ok(process::Started { number: 6, end: end_again })) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "terminal_number: 13"),
+    }
+    let empty: [(&str, i32); 0] = [];
+    let all_zero = [("unlock_terminal", 0), ("set_size", 0)];
+    let fail_first = [("unlock_terminal", 2), ("set_size", 0)];
+    let fail_later = [("unlock_terminal", 0), ("set_size", 3)];
+    match terminal::start_result(None, &empty, Err("x".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("start program")),
+    }
+    match terminal::start_result(None, &all_zero, Err("x".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("start program")),
+    }
+    match terminal::start_result(None, &fail_first, Err("x".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "unlock_terminal: 2"),
+    }
+    match terminal::start_result(None, &fail_later, Err("x".to_string())) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message == "set_size: 3"),
+    }
+    match null_end() {
+        Some(end) => match terminal::start_result(None, &empty, Ok(process::Started { number: 8, end })) {
+            Ok(started) => assert!(started.number == 8),
+            Err(_) => assert!(false),
+        },
+        None => assert!(false),
+    }
+    match null_end() {
+        Some(end) => match terminal::start_result(None, &all_zero, Ok(process::Started { number: 9, end })) {
+            Ok(started) => assert!(started.number == 9),
+            Err(_) => assert!(false),
+        },
+        None => assert!(false),
+    }
+    match null_end() {
+        Some(end) => match terminal::start_result(None, &fail_first, Ok(process::Started { number: 10, end })) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "unlock_terminal: 2"),
+        },
+        None => assert!(false),
+    }
+    match null_end() {
+        Some(end) => match terminal::start_result(None, &fail_later, Ok(process::Started { number: 11, end })) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "set_size: 3"),
+        },
+        None => assert!(false),
+    }
+    let program = shell_program("true");
+    let opened = std::io::Result::<std::fs::File>::Err(std::io::Error::from_raw_os_error(2));
+    match terminal::start_opened(opened, &program, 80, 24) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("open /dev/ptmx"));
+            assert!(message.contains("2"));
+        }
+    }
+}
+
+fn a_terminal_starts_with_its_size_and_terminal() {
+    let command = "pwd; stty size; tty; test -t 0 && echo stdin-tty; echo TERM=$TERM; echo MARK=$RATTLE_PTY_SESSION; echo OLD=$RATTLE_PTY_SESSION; echo TERMCOUNT=$(env | grep -c '^TERM='); echo MARKCOUNT=$(env | grep -c '^RATTLE_PTY_SESSION='); echo done";
+    let program = process::Program {
+        words: vec!["/bin/sh".to_string(), "-c".to_string(), command.to_string()],
+        folder: "/".to_string(),
+        names: own_names_with(&["RATTLE_PTY_SESSION=old"]),
+        fence: None,
+    };
+    let mut term = match Terminal::start(&program, 37, 11) {
+        Ok(term) => term,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    let got = read_until(&mut term, b"done");
+    let text = as_text(&got);
+    assert!(text.lines().any(|line| line.trim() == "/"));
+    assert!(text.contains("11 37"));
+    let has_pts = text
+        .lines()
+        .map(|line| line.trim())
+        .any(|line| match line.strip_prefix("/dev/pts/") {
+            Some(rest) => !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit()),
+            None => false,
+        });
+    assert!(has_pts);
+    assert!(text.contains("stdin-tty"));
+    assert!(text.contains("TERM=xterm-256color"));
+    assert!(!text.contains("TERM=linux"));
+    let mark_prefix = format!("{}:", std::process::id());
+    let mark_line = text.lines().find_map(|line| line.trim().strip_prefix("MARK="));
+    match mark_line {
+        Some(mark) => match mark.strip_prefix(mark_prefix.as_str()) {
+            Some(nanos) => assert!(!nanos.is_empty() && nanos.chars().all(|character| character.is_ascii_digit())),
+            None => assert!(false),
+        },
+        None => assert!(false),
+    }
+    assert!(!text.contains("OLD=old"));
+    assert!(text.contains("TERMCOUNT=1"));
+    assert!(text.contains("MARKCOUNT=1"));
+    let fd = term.master_fd();
+    let info = match std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")) {
+        Ok(info) => info,
+        Err(_) => {
+            assert!(false);
+            String::new()
+        }
+    };
+    let mut saw_flags = false;
+    for line in info.lines() {
+        if let Some(rest) = line.strip_prefix("flags:") {
+            match i32::from_str_radix(rest.trim(), 8) {
+                Ok(flags) => {
+                    assert!((flags & 0x800) != 0);
+                    assert!((flags & 0x3) == 2);
+                    saw_flags = true;
+                }
+                Err(_) => assert!(false),
+            }
+        }
+    }
+    assert!(saw_flags);
+    term.close(500);
+}
+
+fn a_missing_program_is_an_error_that_names_it() {
+    let program = process::Program {
+        words: vec!["no-such-program-here".to_string()],
+        folder: "/tmp".to_string(),
+        names: own_names_with(&[]),
+        fence: None,
+    };
+    match Terminal::start(&program, 80, 24) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("start program"));
+            assert!(message.contains("no-such-program-here"));
+        }
+    }
+}
+
+fn a_fenced_program_still_starts_in_the_terminal() {
+    let program = process::Program {
+        words: vec!["/bin/sh".to_string(), "-c".to_string(), "echo fenced".to_string()],
+        folder: "/tmp".to_string(),
+        names: own_names_with(&[]),
+        fence: Some(process::Fence {
+            reads: vec!["/".to_string()],
+            changes: Vec::new(),
+        }),
+    };
+    let mut term = match Terminal::start(&program, 80, 24) {
+        Ok(term) => term,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    let got = read_until(&mut term, b"fenced");
+    assert!(contains(&got, b"fenced"));
+    term.close(500);
+    let refused = process::Program {
+        words: vec!["/bin/sh".to_string(), "-c".to_string(), "echo should-not-run".to_string()],
+        folder: "/tmp".to_string(),
+        names: own_names_with(&[]),
+        fence: Some(process::Fence {
+            reads: vec!["/tmp/not-the-program-folder".to_string()],
+            changes: Vec::new(),
+        }),
+    };
+    match Terminal::start(&refused, 80, 24) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("start program"));
+            assert!(message.contains("fence"));
+        }
+    }
+    let folder = format!("/tmp/t_terminal_fence_{}", std::process::id());
+    let allowed = format!("{folder}/allowed");
+    let _ = std::fs::create_dir_all(allowed.as_str());
+    let _ = std::fs::write(format!("{allowed}/ok").as_str(), "hello");
+    let _ = std::fs::write(format!("{folder}/secret").as_str(), "secret");
+    let fenced = process::Program {
+        words: vec!["/bin/sh".to_string(), "-c".to_string(), "read line < ok; echo got:$line; if read line < ../secret; then echo leak; else echo blocked; fi".to_string()],
+        folder: allowed.clone(),
+        names: own_names_with(&[]),
+        fence: Some(process::Fence {
+            reads: vec![
+                "/bin".to_string(),
+                "/usr".to_string(),
+                "/lib".to_string(),
+                "/lib64".to_string(),
+                "/etc".to_string(),
+                "/dev".to_string(),
+                allowed.clone(),
+            ],
+            changes: Vec::new(),
+        }),
+    };
+    match Terminal::start(&fenced, 80, 24) {
+        Ok(mut term) => {
+            let got = read_until(&mut term, b"blocked");
+            let text = as_text(&got);
+            assert!(text.contains("got:hello"));
+            assert!(!text.contains("leak"));
+            assert!(text.contains("blocked"));
+            term.close(500);
+        }
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn read_waits_for_what_the_program_writes() {
+    with_shell("sleep 0.2; echo late", |mut term| {
+        match term.read(60_000) {
+            Some(bytes) => assert!(contains(&bytes, b"late")),
+            None => assert!(false),
+        }
+        term.close(500);
+    });
+}
+
+fn read_gives_an_empty_list_when_nothing_comes() {
+    with_shell("stty raw -echo; printf ready; sleep 1000", |mut term| {
+        read_until(&mut term, b"ready");
+        match term.read(0) {
+            Some(bytes) => assert!(bytes.is_empty()),
+            None => assert!(false),
+        }
+        let beginning = Instant::now();
+        match term.read(50) {
+            Some(bytes) => assert!(bytes.is_empty()),
+            None => assert!(false),
+        }
+        let elapsed = beginning.elapsed().as_millis();
+        assert!(elapsed >= 45);
+        assert!(elapsed < 2_000);
+        match terminal::read_answer(3, b"abc") {
+            Some(bytes) => assert!(bytes == b"abc".to_vec()),
+            None => assert!(false),
+        }
+        match terminal::read_answer(-11, b"abc") {
+            Some(bytes) => assert!(bytes.is_empty()),
+            None => assert!(false),
+        }
+        match terminal::read_answer(-5, b"abc") {
+            None => {}
+            Some(_) => assert!(false),
+        }
+        term.close(500);
+    });
+}
+
+fn read_gives_what_came_before_the_end_and_then_nothing() {
+    with_shell("echo bye; exit 0", |mut term| {
+        let got = read_until_none(&mut term);
+        assert!(contains(&got, b"bye"));
+        match term.read(0) {
+            None => {}
+            Some(_) => assert!(false),
+        }
+        term.close(500);
+    });
+}
+
+fn what_a_program_draws_is_given_to_a_screen() {
+    with_shell("printf '\\033[2;3Hhi'; sleep 1000", |mut term| {
+        let got = read_until(&mut term, b"hi");
+        let mut screen = Screen::new(10, 4);
+        screen.feed(&got);
+        assert!(screen.row(1) == "  hi");
+        assert!(screen.cursor() == (4, 1));
+        term.close(500);
+    });
+}
+
+fn written_text_is_echoed_and_read() {
+    with_shell("stty echo; echo ready; read line; echo got:$line; sleep 1000", |mut term| {
+        read_until(&mut term, b"ready");
+        match term.write(&[], 1000) {
+            Ok(()) => {}
+            Err(_) => assert!(false),
+        }
+        match term.write(b"hello\n", 60_000) {
+            Ok(()) => {}
+            Err(_) => assert!(false),
+        }
+        let got = read_until(&mut term, b"got:hello");
+        let text = as_text(&got);
+        assert!(text.matches("hello").count() >= 2);
+        assert!(text.contains("got:hello"));
+        term.close(500);
+    });
+}
+
+fn raw_terminal_carries_a_megabyte_a_whole() {
+    with_shell("stty raw -echo; printf ready; cat", |mut term| {
+        read_until(&mut term, b"ready");
+        let mut sent: Vec<u8> = Vec::new();
+        for index in 0..1_048_576u32 {
+            sent.push((32 + (index % 95)) as u8);
+        }
+        match term.write(&sent, 60_000) {
+            Ok(()) => {}
+            Err(_) => {
+                assert!(false);
+                return;
+            }
+        }
+        let got = read_some_until(&mut term, sent.len());
+        assert!(got.len() == sent.len());
+        assert!(got == sent);
+        term.close(500);
+    });
+}
+
+fn cooked_terminal_drops_beyond_a_line() {
+    with_shell("stty -echo; printf ready; cat", |mut term| {
+        read_until(&mut term, b"ready");
+        let mut line: Vec<u8> = Vec::new();
+        for _ in 0..5000 {
+            line.push(b'x');
+        }
+        line.push(b'\n');
+        match term.write(&line, 60_000) {
+            Ok(()) => {}
+            Err(_) => {
+                assert!(false);
+                return;
+            }
+        }
+        let got = read_some_until(&mut term, 4097);
+        let mut expected: Vec<u8> = Vec::new();
+        for _ in 0..4095 {
+            expected.push(b'x');
+        }
+        expected.push(b'\r');
+        expected.push(b'\n');
+        assert!(got.len() == 4097);
+        assert!(got == expected);
+        term.close(500);
+    });
+}
+
+fn write_gives_up_when_nothing_is_taken() {
+    with_shell("stty raw -echo; printf ready; sleep 1000", |mut term| {
+        read_until(&mut term, b"ready");
+        let sent = vec![b'z'; 1_048_576];
+        let beginning = Instant::now();
+        let outcome = term.write(&sent, 200);
+        let elapsed = beginning.elapsed().as_millis();
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(_) => {}
+        }
+        assert!(elapsed >= 200);
+        match term.write(b"q", 50) {
+            Ok(_) => assert!(false),
+            Err(_) => {}
+        }
+        match term.write(b"q", 0) {
+            Ok(_) => assert!(false),
+            Err(_) => {}
+        }
+        term.close(500);
+    });
+}
+
+fn write_fails_when_nobody_has_the_terminal_open() {
+    with_shell("exit 0", |mut term| {
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Exited(code) => assert!(code == 0),
+            linux::End::Killed(_) => assert!(false),
+        }
+        match term.write(b"x", 1000) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message.contains("nobody")),
+        }
+        term.close(500);
+    });
+}
+
+fn write_fails_when_the_program_closes_mid_write() {
+    with_shell("stty raw -echo; printf ready; head -c 10 >/dev/null", |mut term| {
+        read_until(&mut term, b"ready");
+        let sent = vec![b'w'; 1_048_576];
+        match term.write(&sent, 60_000) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message.contains("nobody")),
+        }
+        term.close(500);
+    });
+}
+
+fn write_fails_when_already_full_and_the_terminal_closes() {
+    let folder = format!("/tmp/t_terminal_{}", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let pid_file = format!("{folder}/pid");
+    let trigger_file = format!("{folder}/trigger");
+    let command = format!(
+        "stty raw -echo; echo $$ > {pid_file}; while [ ! -f {trigger_file} ]; do sleep 0.005; done; sleep 0.02; exit 0"
+    );
+    with_shell(command.as_str(), |mut term| {
+        let _ = wait_file_text(pid_file.as_str());
+        let large = vec![b'z'; 1_048_576];
+        match term.write(&large, 100) {
+            Ok(_) => assert!(false),
+            Err(_) => {}
+        }
+        let _ = std::fs::write(trigger_file.as_str(), "go");
+        match term.write(b"q", 60_000) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message.contains("nobody")),
+        }
+        term.close(500);
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn ended_does_not_wait_for_a_running_program() {
+    let program = shell_program("sleep 1000");
+    let mut term = match Terminal::start(&program, 80, 24) {
+        Ok(term) => term,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    match term.ended() {
+        Ok(None) => {}
+        Ok(Some(_)) => assert!(false),
+        Err(_) => assert!(false),
+    }
+    term.close(500);
+}
+
+fn ended_tells_an_exit_code_from_a_signal() {
+    with_shell("exit 7", |mut term| {
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Exited(code) => assert!(code == 7),
+            linux::End::Killed(_) => assert!(false),
+        }
+        term.close(500);
+    });
+    with_shell("kill -9 $$", |mut term| {
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Killed(signal) => assert!(signal == 9),
+            linux::End::Exited(_) => assert!(false),
+        }
+        match term.ended() {
+            Ok(Some(again)) => match again {
+                linux::End::Killed(signal) => assert!(signal == 9),
+                linux::End::Exited(_) => assert!(false),
+            },
+            Ok(None) => assert!(false),
+            Err(_) => assert!(false),
+        }
+        term.close(500);
+    });
+}
+
+fn ended_kills_what_is_left_of_the_group() {
+    with_shell("env -u RATTLE_PTY_SESSION sleep 1000 & echo $$ $!; exit 0", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let numbers = first_line_numbers(&out);
+        assert!(numbers.len() >= 2);
+        let shell = numbers.get(0).copied().unwrap_or(0);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Exited(code) => assert!(code == 0),
+            linux::End::Killed(_) => assert!(false),
+        }
+        wait_gone(child);
+        assert!(is_reaped(shell));
+        term.close(500);
+    });
+}
+
+fn ended_keeps_its_answer() {
+    with_shell("exit 4", |mut term| {
+        let first = wait_ended(&mut term);
+        match term.ended() {
+            Ok(Some(second)) => {
+                assert!(second == first);
+                match second {
+                    linux::End::Exited(code) => assert!(code == 4),
+                    linux::End::Killed(_) => assert!(false),
+                }
+            }
+            Ok(None) => assert!(false),
+            Err(_) => assert!(false),
+        }
+        term.close(500);
+    });
+}
+
+fn ended_reports_the_wait_result() {
+    let exited = linux::Ended {
+        end: linux::End::Exited(3),
+        user_micros: 0,
+        system_micros: 0,
+        memory_kib: 0,
+    };
+    let mut stored: Option<(bool, u8)> = None;
+    match terminal::finish_end(Ok(exited), &mut stored) {
+        Ok(Some(end)) => {
+            assert!(end == linux::End::Exited(3));
+            assert!(stored == Some((true, 3)));
+        }
+        Ok(None) => assert!(false),
+        Err(_) => assert!(false),
+    }
+    let killed = linux::Ended {
+        end: linux::End::Killed(9),
+        user_micros: 0,
+        system_micros: 0,
+        memory_kib: 0,
+    };
+    let mut stored_killed: Option<(bool, u8)> = None;
+    match terminal::finish_end(Ok(killed), &mut stored_killed) {
+        Ok(Some(end)) => {
+            assert!(end == linux::End::Killed(9));
+            assert!(stored_killed == Some((false, 9)));
+        }
+        Ok(None) => assert!(false),
+        Err(_) => assert!(false),
+    }
+    let mut stored_error: Option<(bool, u8)> = None;
+    match terminal::finish_end(Err(22), &mut stored_error) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(stored_error.is_none());
+            assert!(message.contains("22"));
+        }
+    }
+}
+
+fn ended_kills_the_group_before_it_waits() {
+    let order = std::cell::Cell::new(0);
+    let mut stored: Option<(bool, u8)> = None;
+    let waited = match terminal::finish_ended(
+        || {
+            order.set(1);
+            0
+        },
+        || {
+            assert!(order.get() == 1);
+            order.set(2);
+            Ok(linux::Ended {
+                end: linux::End::Exited(6),
+                user_micros: 0,
+                system_micros: 0,
+                memory_kib: 0,
+            })
+        },
+        &mut stored,
+    ) {
+        Ok(Some(end)) => end,
+        Ok(None) => {
+            assert!(false);
+            linux::End::Exited(0)
+        }
+        Err(_) => {
+            assert!(false);
+            linux::End::Exited(0)
+        }
+    };
+    assert!(order.get() == 2);
+    assert!(waited == linux::End::Exited(6));
+    assert!(stored == Some((true, 6)));
+    let err_order = std::cell::Cell::new(0);
+    let mut err_stored: Option<(bool, u8)> = None;
+    match terminal::finish_ended(
+        || {
+            err_order.set(1);
+            0
+        },
+        || {
+            assert!(err_order.get() == 1);
+            Err(22)
+        },
+        &mut err_stored,
+    ) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.contains("wait"));
+            assert!(message.contains("22"));
+            assert!(err_stored.is_none());
+        }
+    }
+    assert!(err_order.get() == 1);
+}
+
+fn close_kills_the_program_group_and_waits() {
+    with_shell("echo $$; sleep 1000", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let pid = first_number(&out);
+        term.close(0);
+        wait_gone(pid);
+        assert!(is_reaped(pid));
+    });
+}
+
+fn close_kills_a_marked_detached_process() {
+    with_shell("setsid sleep 1000 & echo $$ $!; sleep 1000", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let numbers = first_line_numbers(&out);
+        assert!(numbers.len() >= 2);
+        let shell = numbers.get(0).copied().unwrap_or(0);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        term.close(1000);
+        wait_gone(shell);
+        wait_gone(child);
+        assert!(is_reaped(shell));
+    });
+}
+
+fn drop_kills_a_marked_detached_process() {
+    let command = "setsid sh -c 'echo detached-ready; exec sleep 1000' & echo $$ $!; sleep 1000";
+    with_shell(command, |mut term| {
+        let out = read_until(&mut term, b"detached-ready");
+        let numbers = first_line_numbers(&out);
+        assert!(numbers.len() >= 2);
+        let shell = numbers.get(0).copied().unwrap_or(0);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        drop(term);
+        wait_gone(shell);
+        wait_gone(child);
+        assert!(is_reaped(shell));
+    });
+}
+
+fn close_leaves_an_unmarked_process_outside_the_group() {
+    let command = "setsid env -u RATTLE_PTY_SESSION sh -c 'echo detached-ready; exec sleep 1000' & echo $$ $!; sleep 1000";
+    with_shell(command, |mut term| {
+        let out = read_until(&mut term, b"detached-ready");
+        let numbers = first_line_numbers(&out);
+        assert!(numbers.len() >= 2);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        term.close(500);
+        assert!(!process_gone(child));
+        let answer = linux::kill(child, 9);
+        assert!(answer == 0);
+        wait_gone(child);
+    });
+}
+
+fn close_kills_an_unmarked_group_member() {
+    with_shell("env -u RATTLE_PTY_SESSION sleep 1000 & echo $$ $!; sleep 1000", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let numbers = first_line_numbers(&out);
+        assert!(numbers.len() >= 2);
+        let shell = numbers.get(0).copied().unwrap_or(0);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        term.close(1000);
+        wait_gone(child);
+        wait_gone(shell);
+        assert!(is_reaped(shell));
+    });
+}
+
+fn close_gives_signal_fifteen_and_the_program_writes_a_file() {
+    let folder = format!("/tmp/t_terminal_{}", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let pid_file = format!("{folder}/pid");
+    let ready_file = format!("{folder}/ready");
+    let caught_file = format!("{folder}/caught");
+    let command = format!(
+        "trap 'echo caught > {caught_file}; exit 0' 15; echo $$ > {pid_file}; sh -c 'echo ready > {ready_file}; sleep 1000'"
+    );
+    with_shell(command.as_str(), |mut term| {
+        let _ = wait_file_text(ready_file.as_str());
+        let pid_text = wait_file_text(pid_file.as_str());
+        let pid_text_clone = pid_text.clone();
+        let pid = first_number(pid_text_clone.as_bytes());
+        let beginning = Instant::now();
+        term.close(60_000);
+        assert!(beginning.elapsed().as_millis() < 10_000);
+        let contents = match std::fs::read_to_string(caught_file.as_str()) {
+            Ok(text) => text,
+            Err(_) => String::new(),
+        };
+        assert!(contents.trim() == "caught");
+        wait_gone(pid);
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn close_sends_nine_after_the_limit_to_a_program_that_ignores_fifteen() {
+    with_shell("trap '' 15; echo $$; while :; do sleep 10; done", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let pid = first_number(&out);
+        let beginning = Instant::now();
+        term.close(200);
+        let elapsed = beginning.elapsed().as_millis();
+        assert!(elapsed >= 200);
+        assert!(elapsed < 2_000);
+        wait_gone(pid);
+        assert!(is_reaped(pid));
+    });
+    with_shell("trap '' 15; echo $$; while :; do sleep 10; done", |mut term| {
+        let out = read_until(&mut term, b"\n");
+        let pid = first_number(&out);
+        term.close(0);
+        wait_gone(pid);
+    });
+}
+
+fn close_after_ended_only_counts_the_mark() {
+    assert!(terminal::group_is_owned(false));
+    assert!(!terminal::group_is_owned(true));
+    let command = "setsid sh -c 'echo marked-ready; exec sleep 1000' & marked=$!; setsid env -u RATTLE_PTY_SESSION sh -c 'echo unmarked-ready; exec sleep 1000' & unmarked=$!; echo $$ $marked $unmarked; sleep 0.2; exit 0";
+    with_shell(command, |mut term| {
+        let out = read_until(&mut term, b"unmarked-ready");
+        let text = as_text(&out);
+        let numbers = numbers_in(text.as_str());
+        assert!(numbers.len() >= 3);
+        let child = numbers.get(1).copied().unwrap_or(0);
+        let other = numbers.get(2).copied().unwrap_or(0);
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Exited(code) => assert!(code == 0),
+            linux::End::Killed(_) => assert!(false),
+        }
+        assert!(!process_gone(child));
+        assert!(!process_gone(other));
+        term.close(200);
+        wait_gone(child);
+        assert!(!process_gone(other));
+        let answer = linux::kill(other, 9);
+        assert!(answer == 0);
+        wait_gone(other);
+    });
+}
+
+fn drop_sends_no_signal_fifteen() {
+    let folder = format!("/tmp/t_terminal_{}", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let pid_file = format!("{folder}/pid");
+    let ready_file = format!("{folder}/ready");
+    let caught_file = format!("{folder}/caught");
+    let command = format!(
+        "trap 'echo caught > {caught_file}; exit 0' 15; echo $$ > {pid_file}; sh -c 'echo ready > {ready_file}; sleep 1000'"
+    );
+    with_shell(command.as_str(), |mut term| {
+        let _ = wait_file_text(ready_file.as_str());
+        let pid_text = wait_file_text(pid_file.as_str());
+        let pid_text_clone = pid_text.clone();
+        let pid = first_number(pid_text_clone.as_bytes());
+        drop(term);
+        assert!(std::fs::read_to_string(caught_file.as_str()).is_err());
+        wait_gone(pid);
+        assert!(is_reaped(pid));
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn a_marked_process_gets_signal_fifteen() {
+    let folder = format!("/tmp/t_terminal_{}", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let child_file = format!("{folder}/child");
+    let ready_file = format!("{folder}/ready");
+    let caught_file = format!("{folder}/caught");
+    let child_command = format!(
+        "trap \"echo marked > {caught_file}; exit 0\" 15; echo $$ > {child_file}; sh -c \"echo ready > {ready_file}; sleep 1000\""
+    );
+    let command = format!("setsid sh -c '{child_command}' & echo $$ $!; sleep 1000");
+    with_shell(command.as_str(), |mut term| {
+        let _ = wait_file_text(ready_file.as_str());
+        let child_text = wait_file_text(child_file.as_str());
+        let child_text_clone = child_text.clone();
+        let child = first_number(child_text_clone.as_bytes());
+        term.close(60_000);
+        let contents = match std::fs::read_to_string(caught_file.as_str()) {
+            Ok(text) => text,
+            Err(_) => String::new(),
+        };
+        assert!(contents.trim() == "marked");
+        wait_gone(child);
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn close_kills_a_process_spawned_by_a_target() {
+    let folder = format!("/tmp/t_terminal_{}", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let spawned_file = format!("{folder}/spawned");
+    let outer_file = format!("{folder}/outer");
+    let spawned_script = format!("{folder}/spawned.sh");
+    let target_script = format!("{folder}/target.sh");
+    let spawned_text = format!("#!/bin/sh\necho $$ > {spawned_file}\nexec sleep 1000\n");
+    let target_text = format!(
+        "#!/bin/sh\ntrap 'setsid /bin/sh {spawned_script} & wait' 15\necho $$ > {outer_file}\nwhile :; do sleep 10; done\n"
+    );
+    let _ = std::fs::write(spawned_script.as_str(), spawned_text);
+    let _ = std::fs::write(target_script.as_str(), target_text);
+    let command = format!("setsid /bin/sh {target_script} & echo $$ $!; sleep 1000");
+    with_shell(command.as_str(), |mut term| {
+        let outer_text = wait_file_text(outer_file.as_str());
+        let outer = first_number(outer_text.as_bytes());
+        term.close(200);
+        let spawned_now = wait_file_text(spawned_file.as_str());
+        let spawned = first_number(spawned_now.as_bytes());
+        assert!(outer != spawned);
+        wait_gone(outer);
+        wait_gone(spawned);
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn the_search_waits_and_stops_at_its_limits() {
+    assert!(terminal::sweep_delay_millis() == 10);
+    assert!(terminal::sweep_limit() == 100);
+    assert!(terminal::sweep_continues(true, 0));
+    assert!(terminal::sweep_continues(true, 99));
+    assert!(!terminal::sweep_continues(true, 100));
+    assert!(!terminal::sweep_continues(false, 0));
+}
+
+fn the_search_repeats_while_it_finds_a_target() {
+    let calls = std::cell::Cell::new(0usize);
+    let total = terminal::sweep_targets(|| {
+        calls.set(calls.get().saturating_add(1));
+        match calls.get() {
+            1 => 1,
+            2 => 1,
+            _ => 0,
+        }
+    });
+    assert!(calls.get() == 3);
+    assert!(total == 2);
+}
+
+fn the_environment_mark_is_a_whole_entry() {
+    let env = b"A=1\0RATTLE_PTY_SESSION=m\0B=2\0";
+    assert!(terminal::environment_has_mark(env, "m"));
+    assert!(terminal::environment_has_mark(b"RATTLE_PTY_SESSION=m", "m"));
+    assert!(terminal::environment_has_mark(b"X=1\0RATTLE_PTY_SESSION=m", "m"));
+    assert!(!terminal::environment_has_mark(b"XRATTLE_PTY_SESSION=m\0", "m"));
+    assert!(!terminal::environment_has_mark(b"RATTLE_PTY_SESSION=mm\0", "m"));
+    assert!(!terminal::environment_has_mark(b"RATTLE_PTY_SESSION=m \0", "m"));
+    assert!(!terminal::environment_has_mark(b"RATTLE_PTY_SESSION=m=extra\0", "m"));
+    assert!(!terminal::environment_has_mark(b"RATTLE_PTY_SESSION=a\0RATTLE_PTY_SESSION=m\0", "n"));
+    assert!(!terminal::environment_has_mark(b"RATTLE_PTY_SESSION=\0", "m"));
+    assert!(!terminal::environment_has_mark(&[], "m"));
+}
+
+fn any_target_must_be_marked_and_running() {
+    let env = b"RATTLE_PTY_SESSION=m\0";
+    assert!(terminal::is_marked_target(env, true, "m"));
+    assert!(!terminal::is_marked_target(env, false, "m"));
+    assert!(!terminal::is_marked_target(b"X=1\0", true, "m"));
+    assert!(!terminal::is_marked_target(b"X=1\0", false, "m"));
+    assert!(terminal::any_running(true, true));
+    assert!(terminal::any_running(true, false));
+    assert!(terminal::any_running(false, true));
+    assert!(!terminal::any_running(false, false));
+}

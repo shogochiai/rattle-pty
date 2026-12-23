@@ -1,4 +1,5 @@
 # KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
+from rattle-std ba6d8f754a0bf6e12c1320c51ddb90c62cfedb9acc48f074a14efeca1e24fd29 linux process
 lib screen
 test t_screen screen
 
@@ -10,3 +11,5 @@ test t_turn turn screen rules
 
 lib agent rules turn
 test t_agent agent rules turn
+lib terminal linux process
+test t_terminal terminal linux process screen

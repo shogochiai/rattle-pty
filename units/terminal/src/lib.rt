@@ -1,0 +1,10 @@
+//! A terminal of this program's own, with a program started in it.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod terminal;
+pub use terminal::{
+    any_running, child_names, environment_has_mark, finish_end, finish_ended, group_is_owned,
+    is_marked_target, number_parts, program_for_terminal, read_answer, session_mark, start_opened,
+    start_result, sweep_continues, sweep_delay_millis, sweep_limit, sweep_targets, Terminal,
+};

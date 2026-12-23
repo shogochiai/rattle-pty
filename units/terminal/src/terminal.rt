@@ -1,0 +1,439 @@
+//! A terminal of this program's own, with a program started in it.
+
+use std::fs::OpenOptions;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::time::Instant;
+
+/// The mark of one terminal: this process's number and a time in nanoseconds.
+pub fn session_mark(process: u32, nanos: u128) -> String {
+    format!("{process}:{nanos}")
+}
+
+/// Whether a name is one that a terminal's program gets from the terminal itself.
+fn is_overridden(name: &str) -> bool {
+    name.starts_with("TERM=") || name.starts_with("RATTLE_PTY_SESSION=")
+}
+
+/// The names a program started in a terminal gets: the given ones without TERM or the terminal's mark,
+/// then TERM=xterm-256color and the mark.
+pub fn child_names(names: &[String], mark: &str) -> Vec<String> {
+    let mut out: Vec<String> = names
+        .iter()
+        .filter(|name| !is_overridden(name.as_str()))
+        .cloned()
+        .collect();
+    out.push("TERM=xterm-256color".to_string());
+    out.push(format!("RATTLE_PTY_SESSION={mark}"));
+    out
+}
+
+/// The program for a terminal: its words, folder and fence, and its names with this terminal's two changes.
+#[inline(never)]
+pub fn program_for_terminal(program: &process::Program, mark: &str) -> process::Program {
+    let fence = match &program.fence {
+        Some(fence) => Some(process::Fence {
+            reads: fence.reads.clone(),
+            changes: fence.changes.clone(),
+        }),
+        None => None,
+    };
+    process::Program {
+        words: program.words.clone(),
+        folder: program.folder.clone(),
+        names: child_names(&program.names, mark),
+        fence,
+    }
+}
+
+/// The program's start, or the error of the first step that failed or of the program's start.
+#[inline(never)]
+pub fn start_result(
+    open_error: Option<String>,
+    steps: &[(&str, i32)],
+    started: Result<process::Started, String>,
+) -> Result<process::Started, String> {
+    if let Some(error) = open_error {
+        let mut message = "open /dev/ptmx: ".to_string();
+        message.push_str(error.as_str());
+        return Err(message);
+    }
+    for (name, answer) in steps.iter() {
+        if *answer != 0 {
+            let mut message = name.to_string();
+            message.push_str(": ");
+            message.push_str(answer.to_string().as_str());
+            return Err(message);
+        }
+    }
+    match started {
+        Ok(started) => Ok(started),
+        Err(message) => {
+            let mut text = "start program: ".to_string();
+            text.push_str(message.as_str());
+            Err(text)
+        }
+    }
+}
+
+/// The current time in nanoseconds since the start of 1970.
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
+/// The terminal number and its error code from Linux's answer: the number and zero, or zero and the error.
+#[inline(never)]
+pub fn number_parts(result: Result<u32, i32>) -> (u32, i32) {
+    match result {
+        Ok(number) => (number, 0),
+        Err(error) => (0, error),
+    }
+}
+
+/// Starts a terminal from an already opened master descriptor, returning the error's step when a step fails.
+/// Linux kills the program when the thread that called start ends.
+pub fn start_opened(
+    opened: Result<std::fs::File, std::io::Error>,
+    program: &process::Program,
+    columns: u16,
+    rows: u16,
+) -> Result<Terminal, String> {
+    let master = match opened {
+        Ok(master) => master,
+        Err(error) => {
+            let failed = start_result(Some(error.to_string()), &[], Err(String::new()));
+            return Err(failed.err().unwrap_or_default());
+        }
+    };
+    let master_number = master.as_raw_fd();
+    let unlocked = linux::unlock_terminal(master_number);
+    let (terminal, number_code) = number_parts(linux::terminal_number(master_number));
+    let sized = linux::set_size(master_number, columns, rows);
+    let mark = session_mark(std::process::id(), now_nanos());
+    let child = program_for_terminal(program, mark.as_str());
+    let started = process::start_in_terminal(&child, terminal);
+    let steps = [
+        ("unlock_terminal", unlocked),
+        ("terminal_number", number_code),
+        ("set_size", sized),
+    ];
+    start_result(None, &steps, started).map(|started| Terminal {
+        master,
+        number: started.number,
+        end_fd: started.end,
+        mark,
+        pending: Vec::new(),
+        end: None,
+        cleaned: false,
+    })
+}
+
+/// A terminal of this program's own with a program started in it. Linux kills the program when the thread
+/// that called start ends.
+pub struct Terminal {
+    master: std::fs::File,
+    number: i32,
+    end_fd: std::os::fd::OwnedFd,
+    mark: String,
+    pending: Vec<u8>,
+    end: Option<(bool, u8)>,
+    cleaned: bool,
+}
+
+impl Terminal {
+    /// Opens /dev/ptmx to read and write without waiting, unlocks its other end, asks for its number, sets
+    /// the size, and starts the program there with TERM=xterm-256color and RATTLE_PTY_SESSION's mark.
+    /// Linux kills the program when the thread that called `start` ends.
+    pub fn start(program: &process::Program, columns: u16, rows: u16) -> Result<Terminal, String> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(0x800)
+            .open("/dev/ptmx");
+        start_opened(opened, program, columns, rows)
+    }
+
+    /// The master descriptor of this terminal, for asking the system which flags it has.
+    pub fn master_fd(&self) -> i32 {
+        self.master.as_raw_fd()
+    }
+
+    /// Reads what the program wrote, waiting at most this long: an empty list when nothing came in time,
+    /// and nothing when Linux says the terminal has nobody else open any more.
+    pub fn read(&mut self, most_millis: u64) -> Option<Vec<u8>> {
+        if !self.pending.is_empty() {
+            let taken = self.pending.clone();
+            self.pending.clear();
+            return Some(taken);
+        }
+        let wait = most_millis.min(2_147_483_647u64) as i32;
+        let (readable, _) = linux::ready(self.master.as_raw_fd(), -1, wait);
+        if !readable {
+            return Some(Vec::new());
+        }
+        let mut buffer = [0u8; 65536];
+        let answer = std::os::linux::read(self.master.as_raw_fd() as u32, &mut buffer);
+        read_answer(answer, &buffer)
+    }
+
+    /// Writes all these bytes, waiting for what the program writes when nothing is taken, and giving up
+    /// with an error when nothing was taken for this many milliseconds or nobody has the terminal open.
+    pub fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
+        let mut rest = bytes;
+        let mut since_progress = Instant::now();
+        self.pump_ready()?;
+        while !rest.is_empty() {
+            let answer = std::os::linux::write(self.master.as_raw_fd() as u32, rest);
+            if answer > 0 {
+                let count = answer as usize;
+                rest = rest.split_at_checked(count).map(|(_, tail)| tail).unwrap_or(rest);
+                since_progress = Instant::now();
+                continue;
+            }
+            let elapsed = since_progress.elapsed().as_millis() as u64;
+            if elapsed >= most_millis {
+                return Err(format!("write failed: nothing was taken for {most_millis} ms"));
+            }
+            let remaining = most_millis.saturating_sub(elapsed);
+            let wait = remaining.min(50u64) as i32;
+            let _ = linux::ready(self.master.as_raw_fd(), -1, wait);
+            self.pump_ready()?;
+        }
+        Ok(())
+    }
+
+    fn pump_ready(&mut self) -> Result<(), String> {
+        let (readable, _) = linux::ready(self.master.as_raw_fd(), -1, 0);
+        if readable {
+            let mut buffer = [0u8; 65536];
+            let got = std::os::linux::read(self.master.as_raw_fd() as u32, &mut buffer);
+            if got == -5 {
+                return Err("write failed: nobody has the terminal open".to_string());
+            }
+            let count = got.max(0) as usize;
+            self.pending.extend(buffer.iter().take(count).copied());
+        }
+        Ok(())
+    }
+
+    /// Whether the program has ended, without waiting, and how it ended; what is left of its group is killed
+    /// and the program waited for the first time, and the answer stays the same afterwards.
+    pub fn ended(&mut self) -> Result<Option<linux::End>, String> {
+        if let Some(state) = self.end {
+            return Ok(Some(end_from_state(state)));
+        }
+        let (_, has_ended) = linux::ready(-1, self.end_fd.as_raw_fd(), 0);
+        if !has_ended {
+            return Ok(None);
+        }
+        let number = self.number;
+        finish_ended(|| linux::kill_group(number, 9), || linux::wait(number), &mut self.end)
+    }
+
+    /// Ends the program's group and every process with this terminal's mark, with signal 15 and at most
+    /// this many milliseconds to end, then with signal 9, and waits for the program.
+    pub fn close(mut self, most_millis: u64) {
+        self.cleanup(most_millis, true);
+    }
+
+    fn wait_grace(&self, most_millis: u64) {
+        let beginning = Instant::now();
+        loop {
+            let program_running = program_is_running(self.end_fd.as_raw_fd());
+            let marked_running = !marked_pids(self.mark.as_str()).is_empty();
+            if !any_running(program_running, marked_running) {
+                break;
+            }
+            let elapsed = beginning.elapsed().as_millis() as u64;
+            if elapsed >= most_millis {
+                break;
+            }
+            let remaining = most_millis.saturating_sub(elapsed);
+            std::thread::sleep(std::time::Duration::from_millis(remaining.min(10)));
+        }
+    }
+
+    fn cleanup(&mut self, most_millis: u64, gentle: bool) {
+        let group_owned = group_is_owned(self.end.is_some());
+        if gentle {
+            send_to_marked(self.mark.as_str(), 15);
+            signal_group(self.number, 15, group_owned);
+            self.wait_grace(most_millis);
+        }
+        signal_group(self.number, 9, group_owned);
+        reap_program(self.number, group_owned);
+        let mark = self.mark.clone();
+        sweep_targets(|| send_to_marked(mark.as_str(), 9));
+        self.cleaned = true;
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if !self.cleaned {
+            self.cleanup(0, false);
+        }
+    }
+}
+
+/// How many milliseconds the search for processes with the mark waits before it looks again.
+pub fn sweep_delay_millis() -> u64 {
+    10
+}
+
+/// How many times at most the search for processes with the mark looks again.
+pub fn sweep_limit() -> usize {
+    100
+}
+
+/// Whether the search for processes with the mark goes on: after a round that found a running target,
+/// while fewer than the limit of rounds have been done.
+pub fn sweep_continues(found: bool, done: usize) -> bool {
+    found && done < sweep_limit()
+}
+
+/// Looks for processes with the mark again and again, waiting between rounds while a target is still found,
+/// at most the limit of rounds, and gives how many targets all rounds found.
+pub fn sweep_targets(mut visit: impl FnMut() -> usize) -> usize {
+    let mut done = 0usize;
+    let mut total = 0usize;
+    loop {
+        let found = visit();
+        total = total.saturating_add(found);
+        done = done.saturating_add(1);
+        if !sweep_continues(found > 0, done) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(sweep_delay_millis()));
+    }
+    total
+}
+
+/// Whether the program's number is still its group's: only until `ended` has said how it ended.
+pub fn group_is_owned(ended: bool) -> bool {
+    !ended
+}
+
+/// Sends a signal to the program's group only while its number is still the program's.
+fn signal_group(number: i32, signal: u32, group_owned: bool) {
+    if group_owned {
+        let _ = linux::kill_group(number, signal);
+    }
+}
+
+/// Waits for the program only while its number is still the program's.
+fn reap_program(number: i32, group_owned: bool) {
+    if group_owned {
+        let _ = linux::wait(number);
+    }
+}
+
+/// What one read answer from the master means: its bytes, an empty list for nothing taken, or nothing at EIO.
+pub fn read_answer(answer: isize, buffer: &[u8]) -> Option<Vec<u8>> {
+    if answer > 0 {
+        let count = answer as usize;
+        let mut bytes = Vec::new();
+        bytes.extend(buffer.iter().take(count).copied());
+        Some(bytes)
+    } else if answer == -5 {
+        None
+    } else {
+        Some(Vec::new())
+    }
+}
+
+/// Whether an environment, as /proc/PID/environ gives it, has NAME=VALUE text exactly this terminal's mark.
+pub fn environment_has_mark(environ: &[u8], mark: &str) -> bool {
+    let wanted = format!("RATTLE_PTY_SESSION={mark}");
+    environ
+        .split(|byte| *byte == 0)
+        .any(|entry| entry == wanted.as_bytes())
+}
+
+/// Whether an environment with this mark belongs to a process that still runs.
+pub fn is_marked_target(environ: &[u8], running: bool, mark: &str) -> bool {
+    environment_has_mark(environ, mark) && running
+}
+
+/// Whether either the program or a marked process still runs.
+pub fn any_running(program: bool, marked: bool) -> bool {
+    program || marked
+}
+
+fn environ_of(pid: i32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or(Vec::new())
+}
+
+fn is_running(pid: i32) -> bool {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or(Vec::new());
+    !cmdline.is_empty()
+}
+
+fn marked_pids(mark: &str) -> Vec<i32> {
+    let all = std::fs::read_dir("/proc").map(|entries| {
+        entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter_map(|name| name.parse::<i32>().ok())
+            .filter(|pid| is_marked_target(&environ_of(*pid), is_running(*pid), mark))
+            .collect::<Vec<i32>>()
+    });
+    all.unwrap_or(Vec::new())
+}
+
+fn send_to_marked(mark: &str, signal: u32) -> usize {
+    let pids = marked_pids(mark);
+    for pid in pids.iter() {
+        let _ = linux::kill(*pid, signal);
+    }
+    pids.len()
+}
+
+fn program_is_running(end_fd: i32) -> bool {
+    let (_, ended) = linux::ready(-1, end_fd, 0);
+    !ended
+}
+
+fn end_state(end: &linux::End) -> (bool, u8) {
+    match end {
+        linux::End::Exited(code) => (true, *code),
+        linux::End::Killed(signal) => (false, *signal),
+    }
+}
+
+fn end_from_state(state: (bool, u8)) -> linux::End {
+    if state.0 {
+        linux::End::Exited(state.1)
+    } else {
+        linux::End::Killed(state.1)
+    }
+}
+
+/// Ends what is left of the program's group first and then waits for the program, so its number is still
+/// its group's when the group is killed, and stores its end.
+pub fn finish_ended(
+    kill_group: impl FnOnce() -> i32,
+    wait: impl FnOnce() -> Result<linux::Ended, i32>,
+    stored: &mut Option<(bool, u8)>,
+) -> Result<Option<linux::End>, String> {
+    let _ = kill_group();
+    finish_end(wait(), stored)
+}
+
+/// What waiting for the program gave: its end stored in `stored` and given, or an error that names wait.
+pub fn finish_end(
+    waited: Result<linux::Ended, i32>,
+    stored: &mut Option<(bool, u8)>,
+) -> Result<Option<linux::End>, String> {
+    match waited {
+        Ok(finished) => {
+            let state = end_state(&finished.end);
+            *stored = Some(state);
+            Ok(Some(finished.end))
+        }
+        Err(error) => Err(format!("wait: {error}")),
+    }
+}
