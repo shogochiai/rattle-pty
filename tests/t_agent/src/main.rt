@@ -1,0 +1,285 @@
+//! The agent settings read from text and the question that starts a session.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use rules::Answer;
+
+fn main() {
+    settings_lines_parse_and_skip();
+    settings_names_and_values_are_read();
+    settings_escapes_are_resolved();
+    settings_last_value_wins();
+    settings_errors_name_the_line();
+    defaults_are_used_when_absent();
+    defaults_program_and_ready_are_needed();
+    question_names_the_files_and_last_word();
+    question_needs_whole_paths();
+}
+
+fn lines(items: &[&str]) -> String {
+    let mut out = String::new();
+    for item in items.iter() {
+        out.push_str(*item);
+        out.push('\n');
+    }
+    out
+}
+
+fn read_error(text: &str) -> String {
+    match agent::read_settings(text) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    }
+}
+
+fn settings_lines_parse_and_skip() {
+    let text = lines(&[
+        "",
+        "   ",
+        "# a comment",
+        "program  claude   --flag  x  ",
+        "ready First",
+        "ready Try \"",
+        "ready Tail   ",
+    ]);
+    let config = match agent::read_settings(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(config.program == ["claude".to_string(), "--flag".to_string(), "x".to_string()]);
+    assert!(config.turn.ready == ["First".to_string(), "Try \"".to_string(), "Tail".to_string()]);
+}
+
+fn settings_names_and_values_are_read() {
+    let text = lines(&[
+        "program myprog a b",
+        "ready One",
+        "dialog trust this folder => choose Yes, I trust",
+        "dialog Key dialog => keys 1\\r",
+        "dialog Pick one => choose Not now",
+        "last-word STOP",
+        "reminder Go on",
+        "columns 100",
+        "rows 50",
+        "settle 3",
+        "quiet 4",
+        "start-within 5",
+        "answer-within 6",
+        "paste-after 7",
+        "pastes 8",
+        "reminders 9",
+    ]);
+    let config = match agent::read_settings(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(config.program == ["myprog".to_string(), "a".to_string(), "b".to_string()]);
+    assert!(config.columns == 100);
+    assert!(config.rows == 50);
+    assert!(config.turn.last_word == "STOP");
+    assert!(config.turn.reminder == "Go on");
+    assert!(config.turn.settle == 3000);
+    assert!(config.turn.quiet == 4000);
+    assert!(config.turn.start_within == 5000);
+    assert!(config.turn.answer_within == 6000);
+    assert!(config.turn.paste_after == 7000);
+    assert!(config.turn.most_pastes == 8);
+    assert!(config.turn.most_reminders == 9);
+    assert!(config.turn.dialogs.len() == 3);
+    if let Some(dialog) = config.turn.dialogs.get(0) {
+        assert!(dialog.shows == "trust this folder");
+        assert!(match &dialog.answer {
+            Answer::Choose(label) => label == "Yes, I trust",
+            Answer::Keys(_) => false,
+        });
+    }
+    if let Some(dialog) = config.turn.dialogs.get(1) {
+        assert!(dialog.shows == "Key dialog");
+        assert!(match &dialog.answer {
+            Answer::Keys(keys) => keys == "1\r",
+            Answer::Choose(_) => false,
+        });
+    }
+    if let Some(dialog) = config.turn.dialogs.get(2) {
+        assert!(dialog.shows == "Pick one");
+        assert!(match &dialog.answer {
+            Answer::Choose(label) => label == "Not now",
+            Answer::Keys(_) => false,
+        });
+    }
+}
+
+fn settings_escapes_are_resolved() {
+    let text = lines(&[
+        "program p",
+        "ready a\\rb\\nc\\ed\\\\e",
+        "reminder r\\rn\\ne\\e\\\\",
+        "dialog s\\r\\n\\e\\\\ => keys k\\r\\n\\e\\\\",
+        "dialog pick => choose lab\\r\\n\\e\\\\",
+    ]);
+    let config = match agent::read_settings(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(config.turn.ready == ["a\rb\nc\u{1b}d\\e".to_string()]);
+    assert!(config.turn.reminder == "r\rn\ne\u{1b}\\");
+    if let Some(dialog) = config.turn.dialogs.get(0) {
+        assert!(dialog.shows == "s\r\n\u{1b}\\");
+        assert!(match &dialog.answer {
+            Answer::Keys(keys) => keys == "k\r\n\u{1b}\\",
+            Answer::Choose(_) => false,
+        });
+    }
+    if let Some(dialog) = config.turn.dialogs.get(1) {
+        assert!(dialog.shows == "pick");
+        assert!(match &dialog.answer {
+            Answer::Choose(label) => label == "lab\r\n\u{1b}\\",
+            Answer::Keys(_) => false,
+        });
+    }
+    assert!(read_error(&lines(&["mystery 1"])).contains("line 1"));
+    assert!(read_error(&lines(&["program p", "ready bad\\q"])).contains("line 2"));
+    assert!(read_error(&lines(&["program p", "ready bad\\"])).contains("line 2"));
+    assert!(read_error(&lines(&["program p", "ready \\q"])).contains("line 2"));
+    assert!(read_error(&lines(&["\\q 1"])).contains("line 1"));
+    assert!(read_error(&lines(&["program", "ready r"])).contains("line 1"));
+    let empty = match agent::read_settings(&lines(&["program p", "ready r", "reminder ", "ready \\r"])) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(empty.turn.reminder == "");
+    assert!(empty.turn.ready == ["r".to_string(), "\r".to_string()]);
+    assert!(read_error(&lines(&["program p", "ready r", "reminder bad\\q"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog bad\\q => keys k"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog d => keys bad\\q"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog d => choose bad\\q"])).contains("line 3"));
+}
+
+fn settings_last_value_wins() {
+    let text = lines(&[
+        "program p",
+        "ready r",
+        "last-word FIRST",
+        "last-word SECOND",
+        "reminder one",
+        "reminder two",
+        "columns 10",
+        "columns 20",
+        "rows 30",
+        "rows 40",
+        "settle 1",
+        "settle 2",
+        "quiet 3",
+        "quiet 4",
+        "start-within 5",
+        "start-within 6",
+        "answer-within 7",
+        "answer-within 8",
+        "paste-after 9",
+        "paste-after 10",
+        "pastes 1",
+        "pastes 2",
+        "reminders 3",
+        "reminders 4",
+    ]);
+    let config = match agent::read_settings(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(config.turn.last_word == "SECOND");
+    assert!(config.turn.reminder == "two");
+    assert!(config.columns == 20);
+    assert!(config.rows == 40);
+    assert!(config.turn.settle == 2000);
+    assert!(config.turn.quiet == 4000);
+    assert!(config.turn.start_within == 6000);
+    assert!(config.turn.answer_within == 8000);
+    assert!(config.turn.paste_after == 10000);
+    assert!(config.turn.most_pastes == 2);
+    assert!(config.turn.most_reminders == 4);
+}
+
+fn settings_errors_name_the_line() {
+    assert!(read_error(&lines(&["program p", "ready r", "columns"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "mystery 1"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog x"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "dialog x => other y"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "columns x"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "rows 70000"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "settle x"])).contains("line 3"));
+    assert!(read_error(&lines(&["program p", "ready r", "pastes x"])).contains("line 3"));
+    assert!(read_error(&lines(&["# comment", "", "program p", "columns x", "ready r"])).contains("line 4"));
+}
+
+fn defaults_are_used_when_absent() {
+    let text = lines(&["program p", "ready r"]);
+    let config = match agent::read_settings(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(config.columns == 120);
+    assert!(config.rows == 200);
+    assert!(config.turn.last_word == "LUCITASKDONE");
+    assert!(config.turn.reminder == "Go on if something is missing. If nothing is, put your whole answer into the file that was named at the start, and end as it was asked there.");
+    assert!(config.turn.settle == 2000);
+    assert!(config.turn.quiet == 90000);
+    assert!(config.turn.start_within == 600000);
+    assert!(config.turn.answer_within == 85000000);
+    assert!(config.turn.paste_after == 45000);
+    assert!(config.turn.most_pastes == 2);
+    assert!(config.turn.most_reminders == 3);
+    assert!(config.turn.dialogs.is_empty());
+}
+
+fn defaults_program_and_ready_are_needed() {
+    assert!(read_error(&lines(&["ready r"])).contains("program"));
+    assert!(read_error(&lines(&["program p"])).contains("ready"));
+    assert!(read_error(&lines(&[])).contains("program"));
+}
+
+fn question_names_the_files_and_last_word() {
+    let line = match agent::question("/work/prompt.txt", "/work/answer.txt", "DONE") {
+        Ok(line) => line,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(line == "Read the file \"/work/prompt.txt\" and do what it says. Write your answer into the file \"/work/answer.txt.part\", with nothing else in it. When that file is complete, end your reply with the word \"DONE\" alone on its last line, without the quotes.");
+    assert!(!line.contains('\n'));
+    let other = match agent::question("/p", "/a", "STOP") {
+        Ok(line) => line,
+        Err(_) => {
+            assert!(false);
+            return;
+        }
+    };
+    assert!(other.contains("Read the file \"/p\" and do what it says."));
+    assert!(other.contains("into the file \"/a.part\","));
+    assert!(other.contains("word \"STOP\" alone on its last line"));
+}
+
+fn question_needs_whole_paths() {
+    assert!(agent::question("work/prompt.txt", "/work/answer.txt", "DONE").is_err());
+    assert!(agent::question("/work/prompt.txt", "work/answer.txt", "DONE").is_err());
+    assert!(agent::question("", "/a", "DONE").is_err());
+    assert!(agent::question("/p", "", "DONE").is_err());
+}

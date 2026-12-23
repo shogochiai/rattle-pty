@@ -1,0 +1,6 @@
+//! The settings of a session with a coding agent's command line, and the question that starts it.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod agent;
+pub use agent::{question, read_settings, Config};

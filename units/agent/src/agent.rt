@@ -1,0 +1,218 @@
+//! Reading a session's settings from text and writing the question that starts the session.
+
+use rules::{Answer, Dialog};
+use turn::Settings;
+
+/// The settings of one session: the command line, the screen size and the session's turn settings.
+pub struct Config {
+    pub program: Vec<String>,
+    pub columns: u16,
+    pub rows: u16,
+    pub turn: Settings,
+}
+
+/// Reads the settings from text, one setting on each line, or gives an error with the line's number.
+pub fn read_settings(text: &str) -> Result<Config, String> {
+    let mut config = Config {
+        program: Vec::new(),
+        columns: 120,
+        rows: 200,
+        turn: Settings {
+            ready: Vec::new(),
+            dialogs: Vec::new(),
+            last_word: "LUCITASKDONE".to_string(),
+            reminder: "Go on if something is missing. If nothing is, put your whole answer into the file that was named at the start, and end as it was asked there.".to_string(),
+            settle: 2000,
+            quiet: 90000,
+            start_within: 600000,
+            answer_within: 85000000,
+            paste_after: 45000,
+            most_pastes: 2,
+            most_reminders: 3,
+        },
+    };
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        if is_skipped(line) {
+            continue;
+        }
+        let (name, rest) = match line.split_once(' ') {
+            Some(parts) => parts,
+            None => return Err(line_error(number, "the line has no value")),
+        };
+        let value = rest.trim_end();
+        if let Err(reason) = apply_line(&mut config, name, value) {
+            return Err(line_error(number, reason.as_str()));
+        }
+    }
+    finish(config)
+}
+
+/// Checks that the needed settings were given.
+fn finish(config: Config) -> Result<Config, String> {
+    if config.program.is_empty() {
+        return Err("the settings have no program".to_string());
+    }
+    if config.turn.ready.is_empty() {
+        return Err("the settings have no ready text".to_string());
+    }
+    Ok(config)
+}
+
+/// Whether a line says nothing: it is blank or begins with a comment mark.
+fn is_skipped(line: &str) -> bool {
+    line.trim().is_empty() || line.starts_with('#')
+}
+
+/// An error that names the line's number and says what was wrong with it.
+fn line_error(number: usize, reason: &str) -> String {
+    format!("line {number}: {reason}")
+}
+
+/// Applies one setting's name and value to the config.
+fn apply_line(config: &mut Config, name: &str, value: &str) -> Result<(), String> {
+    match name {
+        "program" => set_program(config, value),
+        "ready" => set_ready(config, value),
+        "dialog" => add_dialog(config, value),
+        "last-word" => set_last_word(config, value),
+        "reminder" => set_reminder(config, value),
+        "columns" => set_u16(&mut config.columns, value),
+        "rows" => set_u16(&mut config.rows, value),
+        "settle" => set_time(&mut config.turn.settle, value),
+        "quiet" => set_time(&mut config.turn.quiet, value),
+        "start-within" => set_time(&mut config.turn.start_within, value),
+        "answer-within" => set_time(&mut config.turn.answer_within, value),
+        "paste-after" => set_time(&mut config.turn.paste_after, value),
+        "pastes" => set_u32(&mut config.turn.most_pastes, value),
+        "reminders" => set_u32(&mut config.turn.most_reminders, value),
+        _ => Err("the setting's name is unknown".to_string()),
+    }
+}
+
+/// Splits the command line's words at blanks.
+fn set_program(config: &mut Config, value: &str) -> Result<(), String> {
+    let words: Vec<String> = value.split_whitespace().map(|word| word.to_string()).collect();
+    config.program = words;
+    Ok(())
+}
+
+/// Adds a ready text, with its escapes resolved.
+fn set_ready(config: &mut Config, value: &str) -> Result<(), String> {
+    let text = unescape(value)?;
+    config.turn.ready.push(text);
+    Ok(())
+}
+
+/// Sets the last word as it is written.
+fn set_last_word(config: &mut Config, value: &str) -> Result<(), String> {
+    config.turn.last_word = value.to_string();
+    Ok(())
+}
+
+/// Sets the reminder, with its escapes resolved.
+fn set_reminder(config: &mut Config, value: &str) -> Result<(), String> {
+    let text = unescape(value)?;
+    config.turn.reminder = text;
+    Ok(())
+}
+
+/// Sets a two-byte count from its decimal text.
+fn set_u16(field: &mut u16, value: &str) -> Result<(), String> {
+    let number: u16 = match value.parse() {
+        Ok(number) => number,
+        Err(_) => return Err("the count is not a number".to_string()),
+    };
+    *field = number;
+    Ok(())
+}
+
+/// Sets a thirty-two-bit count from its decimal text.
+fn set_u32(field: &mut u32, value: &str) -> Result<(), String> {
+    let number: u32 = match value.parse() {
+        Ok(number) => number,
+        Err(_) => return Err("the count is not a number".to_string()),
+    };
+    *field = number;
+    Ok(())
+}
+
+/// Sets a time in milliseconds from its text in whole seconds.
+fn set_time(field: &mut u64, value: &str) -> Result<(), String> {
+    let seconds: u64 = match value.parse() {
+        Ok(number) => number,
+        Err(_) => return Err("the time is not a number".to_string()),
+    };
+    *field = seconds.saturating_mul(1000);
+    Ok(())
+}
+
+/// Parses a dialog's visible text and its answer.
+fn add_dialog(config: &mut Config, value: &str) -> Result<(), String> {
+    let (shows_text, action) = match value.split_once(" => ") {
+        Some(parts) => parts,
+        None => return Err("the dialog has no arrow".to_string()),
+    };
+    let shows = unescape(shows_text)?;
+    let answer = parse_answer(action)?;
+    config.turn.dialogs.push(Dialog { shows, answer });
+    Ok(())
+}
+
+/// Parses what a dialog does: type keys or choose a label.
+fn parse_answer(action: &str) -> Result<Answer, String> {
+    match action.strip_prefix("keys ") {
+        Some(text) => {
+            let keys = unescape(text)?;
+            Ok(Answer::Keys(keys))
+        }
+        None => match action.strip_prefix("choose ") {
+            Some(label) => {
+                let chosen = unescape(label)?;
+                Ok(Answer::Choose(chosen))
+            }
+            None => Err("the dialog's answer is neither keys nor choose".to_string()),
+        },
+    }
+}
+
+/// Resolves the escapes in a text or a label; any other escape is an error.
+fn unescape(text: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut characters = text.chars();
+    loop {
+        match characters.next() {
+            None => return Ok(out),
+            Some('\\') => match escaped_character(characters.next()) {
+                Ok(character) => out.push(character),
+                Err(reason) => return Err(reason),
+            },
+            Some(character) => out.push(character),
+        }
+    }
+}
+
+/// The character that one escape stands for.
+fn escaped_character(character: Option<char>) -> Result<char, String> {
+    match character {
+        Some('r') => Ok('\r'),
+        Some('n') => Ok('\n'),
+        Some('e') => Ok('\u{1b}'),
+        Some('\\') => Ok('\\'),
+        Some(_) => Err("a backslash is followed by an unknown character".to_string()),
+        None => Err("a backslash ends the text".to_string()),
+    }
+}
+
+/// The one line to paste that names the prompt file, the answer file and the last word.
+pub fn question(prompt: &str, answer: &str, last_word: &str) -> Result<String, String> {
+    if !prompt.starts_with('/') {
+        return Err("the prompt is not a whole path".to_string());
+    }
+    if !answer.starts_with('/') {
+        return Err("the answer is not a whole path".to_string());
+    }
+    Ok(format!(
+        "Read the file \"{prompt}\" and do what it says. Write your answer into the file \"{answer}.part\", with nothing else in it. When that file is complete, end your reply with the word \"{last_word}\" alone on its last line, without the quotes."
+    ))
+}

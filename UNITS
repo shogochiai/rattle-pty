@@ -7,3 +7,6 @@ test t_rules rules
 
 lib turn screen rules
 test t_turn turn screen rules
+
+lib agent rules turn
+test t_agent agent rules turn
