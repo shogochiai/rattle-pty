@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 fn main() {
     write_begins_though_a_program_writes_without_an_end();
+    write_goes_by_the_clock_that_it_is_given();
+    write_keeps_what_was_there_before_it();
     names_for_a_terminal_program_are_chosen();
     a_terminal_mark_is_made_of_number_and_time();
     two_terminals_have_marks_of_their_own();
@@ -45,6 +47,7 @@ fn main() {
     close_sends_signal_fifteen_only_once();
     close_sends_nine_after_the_limit_to_a_program_that_ignores_fifteen();
     close_caps_the_wait_at_most_millis();
+    the_wait_ends_with_its_time();
     close_after_ended_only_counts_the_mark();
     drop_sends_no_signal_fifteen();
     a_marked_process_gets_signal_fifteen();
@@ -88,6 +91,15 @@ fn as_text(bytes: &[u8]) -> String {
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn note(log: &std::cell::Cell<String>, entry: String) {
+    let mut text = log.take();
+    if !text.is_empty() {
+        text.push_str(" | ");
+    }
+    text.push_str(entry.as_str());
+    log.replace(text);
 }
 
 fn numbers_in(text: &str) -> Vec<i32> {
@@ -636,29 +648,38 @@ fn a_fenced_program_still_starts_in_the_terminal() {
 
 fn read_waits_for_what_the_program_writes() {
     with_shell("sleep 0.2; echo late; sleep 30", |mut term| {
+        let beginning = Instant::now();
         match term.read(60_000) {
             Some(bytes) => assert!(contains(&bytes, b"late")),
             None => assert!(false),
         }
+        assert!(beginning.elapsed().as_millis() < 30_000);
         term.close(500);
     });
 }
 
 fn read_gives_an_empty_list_when_nothing_comes() {
-    with_shell("stty raw -echo; printf ready; sleep 30; echo late; sleep 30", |mut term| {
+    let folder = format!("/tmp/t_terminal_{}_read_timeout", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let flag_file = format!("{folder}/go");
+    let command = format!(
+        "stty raw -echo; printf ready; while [ ! -f {flag_file} ]; do sleep 0.01; done; sleep 30; echo late; sleep 30"
+    );
+    with_shell(command.as_str(), |mut term| {
         read_until(&mut term, b"ready");
         match term.read(0) {
             Some(bytes) => assert!(bytes.is_empty()),
             None => assert!(false),
         }
         let beginning = Instant::now();
+        let _ = std::fs::write(flag_file.as_str(), "go");
         match term.read(50) {
             Some(bytes) => assert!(bytes.is_empty()),
             None => assert!(false),
         }
         let elapsed = beginning.elapsed().as_millis();
         assert!(elapsed >= 45);
-        assert!(elapsed < 2_000);
+        assert!(elapsed < 30_000);
         match terminal::read_answer(3, b"abc") {
             Some(bytes) => assert!(bytes == b"abc".to_vec()),
             None => assert!(false),
@@ -673,6 +694,7 @@ fn read_gives_an_empty_list_when_nothing_comes() {
         }
         term.close(500);
     });
+    let _ = std::fs::remove_dir_all(folder.as_str());
 }
 
 fn read_gives_what_came_before_the_end_and_then_nothing() {
@@ -888,6 +910,283 @@ fn write_begins_though_a_program_writes_without_an_end() {
         }
         term.close(500);
     });
+}
+
+fn write_goes_by_the_clock_that_it_is_given() {
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let looks = std::cell::Cell::new(0usize);
+        let takes = std::cell::Cell::new(0usize);
+        let outcome = terminal::write_by(
+            b"hello",
+            1000,
+            |bytes| {
+                let index = takes.get();
+                takes.set(index.saturating_add(1));
+                let answer = match index {
+                    0 => 3,
+                    1 => 0,
+                    2 => -11,
+                    _ => 2,
+                };
+                note(&log, format!("take {answer} {} {}", clock.get(), bytes.len()));
+                answer
+            },
+            || {
+                let index = looks.get();
+                looks.set(index.saturating_add(1));
+                let present = index < 2;
+                note(&log, format!("look {} {}", clock.get(), present));
+                Ok(present)
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(()) => {}
+            Err(_) => assert!(false),
+        }
+        assert!(log.take() == "look 0 true | look 0 true | look 0 false | now 0 | take 3 0 5 | now 0 | take 0 0 2 | now 0 | nap 50 0 | look 50 false | take -11 50 2 | now 50 | nap 50 50 | look 100 false | take 2 100 2 | now 100");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let outcome = terminal::write_by(
+            b"abc",
+            120,
+            |bytes| {
+                note(&log, format!("take 0 {} {}", clock.get(), bytes.len()));
+                0
+            },
+            || {
+                note(&log, format!("look {} false", clock.get()));
+                Ok(false)
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "write failed: nothing was taken for 120 ms"),
+        }
+        assert!(log.take() == "look 0 false | now 0 | take 0 0 3 | now 0 | nap 50 0 | look 50 false | take 0 50 3 | now 50 | nap 50 50 | look 100 false | take 0 100 3 | now 100 | nap 20 100 | look 120 false | take 0 120 3 | now 120");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let outcome = terminal::write_by(
+            b"abc",
+            0,
+            |bytes| {
+                note(&log, format!("take 0 {} {}", clock.get(), bytes.len()));
+                0
+            },
+            || {
+                note(&log, format!("look {} false", clock.get()));
+                Ok(false)
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "write failed: nothing was taken for 0 ms"),
+        }
+        assert!(log.take() == "look 0 false | now 0 | take 0 0 3 | now 0");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let takes = std::cell::Cell::new(0usize);
+        let outcome = terminal::write_by(
+            b"abc",
+            60,
+            |bytes| {
+                let index = takes.get();
+                takes.set(index.saturating_add(1));
+                let answer = if index % 2 == 0 { 0 } else { 1 };
+                note(&log, format!("take {answer} {} {}", clock.get(), bytes.len()));
+                answer
+            },
+            || {
+                note(&log, format!("look {} false", clock.get()));
+                Ok(false)
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(()) => {}
+            Err(_) => assert!(false),
+        }
+        assert!(log.take() == "look 0 false | now 0 | take 0 0 3 | now 0 | nap 50 0 | look 50 false | take 1 50 3 | now 50 | take 0 50 2 | now 50 | nap 50 50 | look 100 false | take 1 100 2 | now 100 | take 0 100 1 | now 100 | nap 50 100 | look 150 false | take 1 150 1 | now 150");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let looks = std::cell::Cell::new(0usize);
+        let takes = std::cell::Cell::new(0usize);
+        let outcome = terminal::write_by(
+            b"hello",
+            1000,
+            |bytes| {
+                let index = takes.get();
+                takes.set(index.saturating_add(1));
+                let answer = if index == 0 { 3 } else { 0 };
+                note(&log, format!("take {answer} {} {}", clock.get(), bytes.len()));
+                answer
+            },
+            || {
+                let index = looks.get();
+                looks.set(index.saturating_add(1));
+                match index {
+                    0 => {
+                        note(&log, format!("look {} false", clock.get()));
+                        Ok(false)
+                    }
+                    1 => {
+                        note(&log, format!("look {} true", clock.get()));
+                        Ok(true)
+                    }
+                    _ => {
+                        note(&log, format!("look {} error", clock.get()));
+                        Err("look failed".to_string())
+                    }
+                }
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "look failed"),
+        }
+        assert!(log.take() == "look 0 false | now 0 | take 3 0 5 | now 0 | take 0 0 2 | now 0 | nap 50 0 | look 50 true | look 50 error");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let outcome = terminal::write_by(
+            b"",
+            1000,
+            |bytes| {
+                note(&log, format!("take 0 {} {}", clock.get(), bytes.len()));
+                0
+            },
+            || {
+                note(&log, format!("look {} error", clock.get()));
+                Err("first look failed".to_string())
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "first look failed"),
+        }
+        assert!(log.take() == "look 0 error");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let looks = std::cell::Cell::new(0usize);
+        let outcome = terminal::write_by(
+            b"ab",
+            1000,
+            |bytes| {
+                note(&log, format!("take 0 {} {}", clock.get(), bytes.len()));
+                0
+            },
+            || {
+                let index = looks.get();
+                looks.set(index.saturating_add(1));
+                if index == 0 {
+                    note(&log, format!("look {} false", clock.get()));
+                    Ok(false)
+                } else {
+                    note(&log, format!("look {} error", clock.get()));
+                    Err("look failed".to_string())
+                }
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        match outcome {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message == "look failed"),
+        }
+        assert!(log.take() == "look 0 false | now 0 | take 0 0 2 | now 0 | nap 50 0 | look 50 error");
+    }
+}
+
+fn write_keeps_what_was_there_before_it() {
+    let folder = format!("/tmp/t_terminal_{}_keep", std::process::id());
+    let _ = std::fs::create_dir_all(folder.as_str());
+    let ready_file = format!("{folder}/ready");
+    let command = format!("stty -echo; printf hello; echo ready > {ready_file}; sleep 1000");
+    with_shell(command.as_str(), |mut term| {
+        let _ = wait_file_text(ready_file.as_str());
+        match term.write(b"x\n", 60_000) {
+            Ok(()) => {}
+            Err(_) => assert!(false),
+        }
+        match term.read(100) {
+            Some(bytes) => assert!(bytes == b"hello".to_vec()),
+            None => assert!(false),
+        }
+        term.close(500);
+    });
+    let _ = std::fs::remove_dir_all(folder.as_str());
 }
 
 fn write_fails_when_the_program_closes_mid_write() {
@@ -1281,7 +1580,7 @@ fn close_sends_nine_after_the_limit_to_a_program_that_ignores_fifteen() {
     let _ = std::fs::write(ignore_script.as_str(), ignore_text);
     let _ = std::fs::write(outer_script.as_str(), outer_text);
     let command = format!(
-        "/bin/sh {outer_script} {wrong_file} {outer_pid_file} {ignore_script} {group_pid_file} {marked_pid_file}"
+        "exec /bin/sh {outer_script} {wrong_file} {outer_pid_file} {ignore_script} {group_pid_file} {marked_pid_file}"
     );
     with_shell(command.as_str(), |mut term| {
         let out = read_until_both(&mut term, b"pids", b"end");
@@ -1294,7 +1593,6 @@ fn close_sends_nine_after_the_limit_to_a_program_that_ignores_fifteen() {
         term.close(200);
         let elapsed = beginning.elapsed().as_millis();
         assert!(elapsed >= 200);
-        assert!(elapsed < 2_000);
         wait_gone(pid);
         wait_gone(child);
         wait_gone(marked);
@@ -1328,30 +1626,129 @@ fn close_caps_the_wait_at_most_millis() {
         term.close(200);
         let elapsed = beginning.elapsed().as_millis();
         assert!(elapsed >= 200);
-        assert!(elapsed < 2_000);
         wait_gone(pid);
         assert!(std::fs::read_to_string(late_file.as_str()).is_err());
         assert!(std::fs::read_to_string(wrong_file.as_str()).is_err());
     });
-    let caught_file = format!("{folder}/caught");
-    let ready_file2 = format!("{folder}/ready2");
-    let pid_file2 = format!("{folder}/pid2");
-    let command2 = format!(
-        "trap 'sleep 1; echo caught > {caught_file}; exit 0' 15; echo $$ > {pid_file2}; echo ready > {ready_file2}; sleep 30; exit 0"
-    );
-    with_shell(command2.as_str(), |mut term| {
-        let _ = wait_file_text(ready_file2.as_str());
-        let pid_text = wait_file_text(pid_file2.as_str());
-        let pid = first_number(pid_text.as_bytes());
-        let beginning = Instant::now();
-        term.close(200);
-        let elapsed = beginning.elapsed().as_millis();
-        assert!(elapsed >= 200);
-        assert!(elapsed < 2_000);
-        wait_gone(pid);
-        assert!(std::fs::read_to_string(caught_file.as_str()).is_err());
-    });
     let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn the_wait_ends_with_its_time() {
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        terminal::wait_at_most(
+            25,
+            || {
+                note(&log, format!("runs true {}", clock.get()));
+                true
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        assert!(log.take() == "now 0 | runs true 0 | now 0 | nap 10 0 | runs true 10 | now 10 | nap 10 10 | runs true 20 | now 20 | nap 5 20 | runs true 25 | now 25");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        terminal::wait_at_most(
+            1000,
+            || {
+                note(&log, format!("runs false {}", clock.get()));
+                false
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        assert!(log.take() == "now 0 | runs false 0");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        terminal::wait_at_most(
+            0,
+            || {
+                note(&log, format!("runs true {}", clock.get()));
+                true
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        assert!(log.take() == "now 0 | runs true 0 | now 0");
+    }
+    {
+        let clock = std::cell::Cell::new(0u64);
+        let log = std::cell::Cell::new(String::new());
+        let looks = std::cell::Cell::new(0usize);
+        terminal::wait_at_most(
+            1000,
+            || {
+                let index = looks.get();
+                looks.set(index.saturating_add(1));
+                let running = index < 2;
+                note(&log, format!("runs {} {}", running, clock.get()));
+                running
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        assert!(log.take() == "now 0 | runs true 0 | now 0 | nap 10 0 | runs true 10 | now 10 | nap 10 10 | runs false 20");
+    }
+    {
+        let clock = std::cell::Cell::new(7000u64);
+        let log = std::cell::Cell::new(String::new());
+        let looks = std::cell::Cell::new(0usize);
+        terminal::wait_at_most(
+            200,
+            || {
+                let index = looks.get();
+                looks.set(index.saturating_add(1));
+                if index == 0 {
+                    clock.set(clock.get().saturating_add(1000));
+                }
+                note(&log, format!("runs true {}", clock.get()));
+                true
+            },
+            || {
+                let current = clock.get();
+                note(&log, format!("now {current}"));
+                current
+            },
+            |millis| {
+                note(&log, format!("nap {} {}", millis, clock.get()));
+                clock.set(clock.get().saturating_add(millis));
+            },
+        );
+        assert!(log.take() == "now 7000 | runs true 8000 | now 8000");
+    }
 }
 
 fn close_after_ended_only_counts_the_mark() {

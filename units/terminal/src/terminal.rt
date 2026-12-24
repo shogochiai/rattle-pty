@@ -163,31 +163,22 @@ impl Terminal {
     /// Writes all these bytes, waiting for what the program writes when nothing is taken, and giving up
     /// with an error when nothing was taken for this many milliseconds or nobody has the terminal open.
     pub fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
-        let mut rest = bytes;
-        let mut since_progress = Instant::now();
-        take_what_is_there(|| {
-            let before = self.pending.len();
-            self.pump_ready()?;
-            Ok(self.pending.len() > before)
-        })?;
-        while !rest.is_empty() {
-            let answer = std::os::linux::write(self.master.as_raw_fd() as u32, rest);
-            if answer > 0 {
-                let count = answer as usize;
-                rest = rest.split_at_checked(count).map(|(_, tail)| tail).unwrap_or(rest);
-                since_progress = Instant::now();
-                continue;
-            }
-            let elapsed = since_progress.elapsed().as_millis() as u64;
-            if elapsed >= most_millis {
-                return Err(format!("write failed: nothing was taken for {most_millis} ms"));
-            }
-            let remaining = most_millis.saturating_sub(elapsed);
-            let wait = remaining.min(50u64) as i32;
-            let _ = linux::ready(self.master.as_raw_fd(), -1, wait);
-            self.pump_ready()?;
-        }
-        Ok(())
+        let beginning = Instant::now();
+        let master = self.master.as_raw_fd();
+        write_by(
+            bytes,
+            most_millis,
+            |rest| std::os::linux::write(master as u32, rest) as i64,
+            || {
+                let before = self.pending.len();
+                self.pump_ready()?;
+                Ok(self.pending.len() > before)
+            },
+            || beginning.elapsed().as_millis() as u64,
+            |millis| {
+                let _ = linux::ready(master, -1, millis as i32);
+            },
+        )
     }
 
     fn pump_ready(&mut self) -> Result<(), String> {
@@ -231,19 +222,16 @@ impl Terminal {
 
     fn wait_grace(&self, most_millis: u64) {
         let beginning = Instant::now();
-        loop {
-            let program_running = program_is_running(self.end_fd.as_raw_fd());
-            let marked_running = !marked_pids(self.mark.as_str()).is_empty();
-            if !any_running(program_running, marked_running) {
-                break;
-            }
-            let elapsed = beginning.elapsed().as_millis() as u64;
-            if elapsed >= most_millis {
-                break;
-            }
-            let remaining = most_millis.saturating_sub(elapsed);
-            std::thread::sleep(std::time::Duration::from_millis(remaining.min(10)));
-        }
+        wait_at_most(
+            most_millis,
+            || {
+                let program_running = program_is_running(self.end_fd.as_raw_fd());
+                let marked_running = !marked_pids(self.mark.as_str()).is_empty();
+                any_running(program_running, marked_running)
+            },
+            || beginning.elapsed().as_millis() as u64,
+            |millis| std::thread::sleep(std::time::Duration::from_millis(millis)),
+        );
     }
 
     fn cleanup(&mut self, most_millis: u64, gentle: bool) {
@@ -267,6 +255,61 @@ impl Drop for Terminal {
         if !self.cleaned {
             self.cleanup(0, false);
         }
+    }
+}
+
+/// Hands these bytes to `take` until all are taken. `take` says how many it took, 0 or less if none. Before the
+/// first one, and again each time when it took none, what is there is taken with `look`, as
+/// `take_what_is_there` does it. If none was taken for `most_millis` of the clock `now`, it gives up. `nap`
+/// waits for so many milliseconds.
+pub fn write_by(
+    bytes: &[u8],
+    most_millis: u64,
+    mut take: impl FnMut(&[u8]) -> i64,
+    mut look: impl FnMut() -> Result<bool, String>,
+    mut now: impl FnMut() -> u64,
+    mut nap: impl FnMut(u64),
+) -> Result<(), String> {
+    take_what_is_there(&mut look)?;
+    let mut rest = bytes;
+    let mut since = now();
+    while !rest.is_empty() {
+        let answer = take(rest);
+        if answer > 0 {
+            let count = answer as usize;
+            rest = rest.split_at_checked(count).map(|(_, tail)| tail).unwrap_or(rest);
+            since = now();
+            continue;
+        }
+        let elapsed = now().saturating_sub(since);
+        if elapsed >= most_millis {
+            return Err(format!("write failed: nothing was taken for {most_millis} ms"));
+        }
+        let remaining = most_millis.saturating_sub(elapsed);
+        nap(remaining.min(50));
+        take_what_is_there(&mut look)?;
+    }
+    Ok(())
+}
+
+/// Waits until `runs` says that nothing runs any more, but for no more than `most_millis` of the clock `now`.
+/// Between two looks it naps for 10 ms, or for what is left of the time if that is less.
+pub fn wait_at_most(
+    most_millis: u64,
+    mut runs: impl FnMut() -> bool,
+    mut now: impl FnMut() -> u64,
+    mut nap: impl FnMut(u64),
+) {
+    let beginning = now();
+    loop {
+        if !runs() {
+            break;
+        }
+        let elapsed = now().saturating_sub(beginning);
+        if elapsed >= most_millis {
+            break;
+        }
+        nap(most_millis.saturating_sub(elapsed).min(10));
     }
 }
 
