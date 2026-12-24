@@ -346,7 +346,7 @@ text: `write` goes on until all is written. A terminal takes only so much at a t
   read doesn't read either. So when nothing is taken, `write` waits a moment for what the program writes, keeps it for
   the next `read`, and tries again. It gives up with an error when nothing was taken for `most_millis`, and when nobody
   has the terminal open any more.
-tests: t_terminal::written_text_is_echoed_and_read, t_terminal::raw_terminal_carries_a_megabyte_a_whole, t_terminal::cooked_terminal_drops_beyond_a_line, t_terminal::write_gives_up_when_nothing_is_taken, t_terminal::write_fails_when_nobody_has_the_terminal_open, t_terminal::write_fails_when_the_program_closes_mid_write, t_terminal::write_fails_when_already_full_and_the_terminal_closes
+tests: t_terminal::written_text_is_echoed_and_read, t_terminal::raw_terminal_carries_a_megabyte_a_whole, t_terminal::cooked_terminal_drops_beyond_a_line, t_terminal::write_gives_up_when_nothing_is_taken, t_terminal::write_fails_when_nobody_has_the_terminal_open, t_terminal::write_fails_when_nobody_has_the_terminal_open_after_output, t_terminal::write_fails_when_the_program_closes_mid_write, t_terminal::write_fails_when_already_full_and_the_terminal_closes
 [REQ_TERMINAL_ENDED]
 title: Whether the program ended and how
 text: `ended` doesn't wait. It says whether the program has ended, and how: with a code or by a signal. When
@@ -379,6 +379,13 @@ tests: t_terminal::close_kills_the_program_group_and_waits, t_terminal::close_ki
 title: The session loop reads, answers and ticks
 text: An earlier ANSWER.part is removed, the program is built from the settings with rules::child_names of this process's names, the folder and no fence, and it is started in a terminal. The loop reads what the program writes for at most 250 ms at a time into the Screen, writes screen.answers() back at once, ticks the turn every 250 ms by the clock also while the program writes without a break, and writes what the turn asks with a 600 second limit without progress. Host has pause, and while read says that nothing more will come each round pauses 250 ms through it in place of reading; the end of the program, the look at the folder and the tick still come as before. When the program has ended it reads what is still to come until nothing came for 250 ms or nothing more will come, but at most 10 seconds by the clock, feeding what came until then, and then tells the turn Ended with the exit code or the signal.
 tests: t_agent::loop_reads_answers_ticks_and_writes_with_limits, t_agent::loop_ticks_while_program_writes_without_a_break, t_agent::loop_ended_drains_and_tells_code_or_signal, t_agent::loop_pauses_when_nothing_more_will_come, t_agent::loop_ended_drain_stops_after_ten_seconds, t_agent::ended_result_fallback_names_the_reason, t_agent::program_for_uses_child_names_folder_and_no_fence, t_agent::serve_reports_errors_and_keeps_answer, t_agent::real_agent_script_answer_file_is_used_and_terminal_is_closed, t_agent::real_agent_script_ending_with_3_fails_and_keeps_answer
+[REQ_AGENT_SIZE]
+title: The terminal and the screen have the size of the settings
+text: The program's terminal has the `columns` and the `rows` of the settings, and so has the screen that is
+  read. A program that asks for the size of its terminal gets these two numbers, as `stty size` shows them, the
+  rows first. A row as long as `columns` stands whole on one row of the screen. Of what the program writes no row
+  is lost as long as the screen has room for all of them.
+tests: t_agent::a_session_has_the_size_of_its_settings
 [REQ_AGENT_CHANGES]
 title: The folder's newest time brings Changed
 text: The first look at the folder's newest file time records the time to compare with, and looks after the first come every 15 seconds and tell the turn Changed only when the newest time is later than the time before. Folders called .git, node_modules and build are left out, a link is not followed, scanning stops after 8 folders deep, and an entry or folder that can't be read is passed over.

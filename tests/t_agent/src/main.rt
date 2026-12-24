@@ -34,6 +34,7 @@ fn main() {
     serve_reports_errors_and_keeps_answer();
     real_agent_script_answer_file_is_used_and_terminal_is_closed();
     real_agent_script_ending_with_3_fails_and_keeps_answer();
+    a_session_has_the_size_of_its_settings();
 }
 
 fn lines(items: &[&str]) -> String {
@@ -351,6 +352,7 @@ struct Fake {
     closed: Vec<u64>,
     answer_watch: String,
     part_at_close: Option<bool>,
+    close_creates: String,
 }
 
 fn fake(now: u64, advance: u64) -> Fake {
@@ -375,6 +377,7 @@ fn fake(now: u64, advance: u64) -> Fake {
         closed: Vec::new(),
         answer_watch: String::new(),
         part_at_close: None,
+        close_creates: String::new(),
     }
 }
 
@@ -446,6 +449,9 @@ impl Host for Fake {
     #[inline(never)]
     fn close(&mut self, most_millis: u64) {
         self.closed.push(most_millis);
+        if !self.close_creates.is_empty() {
+            let _ = std::fs::create_dir(self.close_creates.as_str());
+        }
         if !self.answer_watch.is_empty() {
             let part = format!("{}.part", self.answer_watch);
             self.part_at_close = Some(std::fs::metadata(part.as_str()).is_ok());
@@ -944,8 +950,7 @@ fn done_rename_failure_names_files_and_closes_first() {
     match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
         Ok(_) => assert!(false),
         Err(message) => {
-            assert!(message.contains(answer.as_str()));
-            assert!(message.contains(part.as_str()));
+            assert!(message.starts_with(format!("rename {part} to {answer}:").as_str()));
             assert!(message.contains("directory"));
         }
     }
@@ -957,6 +962,35 @@ fn done_rename_failure_names_files_and_closes_first() {
     }
     match std::fs::read_to_string(inside.as_str()) {
         Ok(text) => assert!(text == "inside"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+
+    let folder = temp_folder("rename_order");
+    let answer = format!("{folder}/answer");
+    let part = format!("{answer}.part");
+    let _ = std::fs::write(part.as_str(), "the final answer\n");
+    let mut host = fake(0, 250);
+    host.answer_watch = answer.clone();
+    host.close_creates = answer.clone();
+    host.feed_at.push_back((0, b"ready".to_vec()));
+    host.feed_at.push_back((2500, b"\r\nDONE".to_vec()));
+    let config = config_for("ready", "DONE");
+    match agent::run_session(&mut host, config, "p", answer.as_str(), folder.as_str()) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            assert!(message.starts_with(format!("rename {part} to {answer}:").as_str()));
+            assert!(message.contains("directory"));
+        }
+    }
+    assert!(host.closed == vec![10_000]);
+    assert!(host.part_at_close == Some(true));
+    match std::fs::metadata(answer.as_str()) {
+        Ok(metadata) => assert!(metadata.is_dir()),
+        Err(_) => assert!(false),
+    }
+    match std::fs::read_to_string(part.as_str()) {
+        Ok(text) => assert!(text == "the final answer\n"),
         Err(_) => assert!(false),
     }
     let _ = std::fs::remove_dir_all(folder.as_str());
@@ -1164,6 +1198,45 @@ fn serve_reports_errors_and_keeps_answer() {
         Err(_) => assert!(false),
     }
     let _ = std::fs::remove_dir_all(folder.as_str());
+
+    let start_folder = temp_folder("serve_part_start");
+    let start_script = format!("{start_folder}/agent.sh");
+    let start_answer = format!("{start_folder}/answer.txt");
+    let start_part = format!("{start_answer}.part");
+    let marker = format!("{start_folder}/marker");
+    let _ = std::fs::write(start_answer.as_str(), "old answer");
+    let _ = std::fs::write(start_part.as_str(), "stale");
+    let script = format!(
+        "#!/bin/sh\nif [ -e '{start_part}' ]; then echo present > '{marker}'; else echo absent > '{marker}'; fi\nexit 3\n"
+    );
+    let _ = std::fs::write(start_script.as_str(), script.as_str());
+    let start_settings = format!("{start_folder}/settings.txt");
+    let _ = std::fs::write(
+        start_settings.as_str(),
+        format!("program /bin/sh {start_script}\nready READY\n").as_str(),
+    );
+    let start_prompt = format!("{start_folder}/prompt.txt");
+    let _ = std::fs::write(start_prompt.as_str(), "do the thing");
+    let words = vec![
+        start_settings,
+        start_prompt,
+        start_answer.clone(),
+        start_folder.clone(),
+    ];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => assert!(message.contains("exit 3")),
+    }
+    match std::fs::read_to_string(marker.as_str()) {
+        Ok(text) => assert!(text.trim() == "absent"),
+        Err(_) => assert!(false),
+    }
+    assert!(std::fs::metadata(start_part.as_str()).is_err());
+    match std::fs::read_to_string(start_answer.as_str()) {
+        Ok(text) => assert!(text == "old answer"),
+        Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(start_folder.as_str());
 }
 
 fn real_agent_script_answer_file_is_used_and_terminal_is_closed() {
@@ -1322,6 +1395,68 @@ exit 3
     match std::fs::read_to_string(answer.as_str()) {
         Ok(text) => assert!(text == "old answer"),
         Err(_) => assert!(false),
+    }
+    let _ = std::fs::remove_dir_all(folder.as_str());
+}
+
+fn a_session_has_the_size_of_its_settings() {
+    let folder = temp_folder("session_size");
+    let script_path = format!("{folder}/agent.sh");
+    let row = "a".repeat(100);
+    let script = format!(
+        "#!/bin/sh
+stty -icanon -echo min 1 time 0
+printf 'READY\\n'
+IFS= read -r q
+printf '\\033[2J\\033[H'
+stty size
+printf '%s\\n' '{row}'
+i=1
+while [ \"$i\" -le 27 ]; do
+  printf '%s\\n' \"$i\"
+  i=$((i + 1))
+done
+exit 3
+"
+    );
+    let _ = std::fs::write(script_path.as_str(), script.as_str());
+    let prompt = format!("{folder}/prompt.txt");
+    let _ = std::fs::write(prompt.as_str(), "do the thing");
+    let answer = format!("{folder}/answer.txt");
+    let _ = std::fs::write(answer.as_str(), "old answer");
+    let settings = format!("{folder}/settings.txt");
+    let settings_text = format!(
+        "program /bin/sh {script_path}\nready READY\ncolumns 100\nrows 30\nlast-word LUCITASKDONE\nsettle 1\n"
+    );
+    let _ = std::fs::write(settings.as_str(), settings_text.as_str());
+    let words = vec![settings, prompt, answer.clone(), folder.clone()];
+    match agent::serve(&words) {
+        Ok(_) => assert!(false),
+        Err(message) => {
+            let mut saw_size = false;
+            let mut saw_row = false;
+            for index in 1..=27 {
+                let number = format!("{index}");
+                let mut seen = false;
+                for line in message.lines() {
+                    if line.trim_end() == number.as_str() {
+                        seen = true;
+                    }
+                }
+                assert!(seen);
+            }
+            for line in message.lines() {
+                let trimmed = line.trim_end();
+                if trimmed == "30 100" {
+                    saw_size = true;
+                }
+                if trimmed == row.as_str() {
+                    saw_row = true;
+                }
+            }
+            assert!(saw_size);
+            assert!(saw_row);
+        }
     }
     let _ = std::fs::remove_dir_all(folder.as_str());
 }

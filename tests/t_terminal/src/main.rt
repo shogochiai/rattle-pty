@@ -25,6 +25,7 @@ fn main() {
     cooked_terminal_drops_beyond_a_line();
     write_gives_up_when_nothing_is_taken();
     write_fails_when_nobody_has_the_terminal_open();
+    write_fails_when_nobody_has_the_terminal_open_after_output();
     write_fails_when_the_program_closes_mid_write();
     write_fails_when_already_full_and_the_terminal_closes();
     ended_does_not_wait_for_a_running_program();
@@ -779,6 +780,26 @@ fn write_fails_when_nobody_has_the_terminal_open() {
         match term.write(b"x", 1000) {
             Ok(_) => assert!(false),
             Err(message) => assert!(message.contains("nobody")),
+        }
+        term.close(500);
+    });
+}
+
+fn write_fails_when_nobody_has_the_terminal_open_after_output() {
+    with_shell("printf hello; exit 0", |mut term| {
+        let end = wait_ended(&mut term);
+        match end {
+            linux::End::Exited(code) => assert!(code == 0),
+            linux::End::Killed(_) => assert!(false),
+        }
+        let sent = vec![b'x'; 1_048_576];
+        match term.write(&sent, 1000) {
+            Ok(_) => assert!(false),
+            Err(message) => assert!(message.contains("nobody")),
+        }
+        match term.read(100) {
+            Some(bytes) => assert!(bytes == b"hello".to_vec()),
+            None => assert!(false),
         }
         term.close(500);
     });

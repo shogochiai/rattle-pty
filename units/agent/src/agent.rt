@@ -608,6 +608,7 @@ fn ended_finished<T: Host>(
     Some(ended_result(host, act, reason))
 }
 
+/// Looks whether the program has ended. If it has, or if the look fails, gives what the session ends with, and otherwise nothing.
 #[inline(never)]
 pub fn ended_step<T: Host>(
     host: &mut T,
