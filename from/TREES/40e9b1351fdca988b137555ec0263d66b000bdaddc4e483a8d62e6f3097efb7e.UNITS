@@ -1,0 +1,19 @@
+# KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
+lib linux
+lib process linux
+lib base64
+lib dates
+lib chance
+lib json
+lib shake
+lib mldsa shake
+lib rs256 base64
+test t_linux linux
+test t_process linux process
+test t_base64 base64 chance
+test t_dates dates chance
+test t_chance chance
+test t_json json chance
+test t_shake shake chance
+test t_mldsa mldsa shake chance
+test t_rs256 base64 rs256

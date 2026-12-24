@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Instant;
 
@@ -25,6 +25,13 @@ pub struct Program {
     pub folder: String,
     pub names: Vec<String>,
     pub fence: Option<Fence>,
+}
+
+/// Where a started program's input, output and errors lead: what its descriptors 0, 1 and 2 are.
+pub struct Streams<'a> {
+    pub input: BorrowedFd<'a>,
+    pub output: BorrowedFd<'a>,
+    pub errors: BorrowedFd<'a>,
 }
 
 /// A program started in a terminal: its number, which is also its group's, and the descriptor that says when it ended.
@@ -292,12 +299,40 @@ pub fn drain_pipe(descriptor: i32, buffer: &mut [u8], output: &mut Vec<u8>, is_c
 /// Runs a program to its end under `limits`, stopping when `is_wanted` says no, and gives how it ended and
 /// what it used.
 pub fn run<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
-    let (reader, writer) = match std::io::pipe() {
-        Ok(pair) => pair,
-        Err(error) => return Err(format!("pipe: {error}")),
-    };
-    let child = start(program, &writer)?;
+    let (child, reader, writer) = start_piped(program)?;
     run_started(child, reader, writer, limits, is_wanted)
+}
+
+/// Runs a program to its end as `run` does, and with it all that it starts: when this returns, nothing of that goes
+/// on, also not what has a session of its own. It makes this process the parent of its orphans for as long as this
+/// process lives, takes the ends of those that end before the program does, and at last ends every child that this
+/// process has. So it isn't for a process that has other children.
+pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    let _ = linux::adopt_orphans();
+    let (child, reader, writer) = start_piped(program)?;
+    let ended = finish(child, reader, writer, limits, move || {
+        take_ends(child);
+        is_wanted()
+    }, |child| {
+        // Nothing waits for the program alone: a child of its own may trace it, and its end cannot be taken
+        // before the tracer has ended. So look for its end while ending the children that it has left.
+        std::iter::repeat_with(|| {
+            hit_children(child);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            linux::look(child).transpose()
+        })
+        .flatten()
+        .next()
+        .unwrap_or(Err(10))
+    });
+    end_children();
+    ended
+}
+
+fn start_piped(program: &Program) -> Result<(i32, PipeReader, PipeWriter), String> {
+    let (reader, writer) = report_pipe()?;
+    let child = start(program, &writer)?;
+    Ok((child, reader, writer))
 }
 
 /// Finishes a program that `start` already started, reading its output on `reader` and writing it on `writer`
@@ -308,6 +343,17 @@ pub fn run_started<F: Fn() -> bool>(
     writer: PipeWriter,
     limits: &Limits,
     is_wanted: F,
+) -> Result<Ended, String> {
+    finish(child, reader, writer, limits, is_wanted, linux::wait)
+}
+
+fn finish<F: Fn() -> bool, W: Fn(i32) -> Result<linux::Ended, i32>>(
+    child: i32,
+    reader: PipeReader,
+    writer: PipeWriter,
+    limits: &Limits,
+    is_wanted: F,
+    wait_for: W,
 ) -> Result<Ended, String> {
     let pidfd = watched(child)?;
     let beginning = Instant::now();
@@ -328,20 +374,21 @@ pub fn run_started<F: Fn() -> bool>(
     let millis = beginning.elapsed().as_millis() as u64;
     let _ = linux::kill_group(child, 9);
     drain_pipe(reader_fd, &mut buffer, &mut output, &mut is_cut, limits.bytes);
-    let result = ended_from(chosen, linux::wait(child), output, is_cut, millis);
+    let result = ended_from(chosen, wait_for(child), output, is_cut, millis);
     result
 }
 
 /// The descriptor that says when this child has ended. If Linux gives none, nobody could wait for the child with a limit,
 /// so its group is ended.
 fn watched(child: i32) -> Result<OwnedFd, String> {
-    let answer = std::os::linux::pidfd_open(child as u32, 0);
-    if answer < 0 {
-        let _ = linux::kill_group(child, 9);
-        let _ = linux::wait(child);
-        return Err(format!("pidfd_open: {}", failure_of(answer)));
+    match linux::open_process(child) {
+        Ok(process) => Ok(process),
+        Err(error) => {
+            let _ = linux::kill_group(child, 9);
+            let _ = linux::wait(child);
+            Err(format!("pidfd_open: {error}"))
+        }
     }
-    Ok(unsafe { OwnedFd::from_raw_fd(answer as i32) })
 }
 
 /// The names of this process that are UTF-8, each as NAME=VALUE.
@@ -505,6 +552,35 @@ fn wait_report(child: i32, mut report_reader: PipeReader, path: &str) -> Result<
     }
 }
 
+fn fork_and_report(
+    path: &str,
+    words: &linux::Words,
+    names: &linux::Words,
+    report_reader: PipeReader,
+    report_writer: PipeWriter,
+    folder_file: std::fs::File,
+    ruleset: Option<OwnedFd>,
+    input: u32,
+    output: u32,
+    errors: u32,
+    terminal: Option<u32>,
+) -> Result<i32, String> {
+    let parent = std::process::id() as i32;
+    let report_fd = report_writer.as_raw_fd() as u32;
+    let folder_fd = folder_file.as_raw_fd() as u32;
+    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
+    let _ = linux::signal_as_usual(17);
+    let child_result = linux::start(|| {
+        run_child(&words, &names, report_fd, input, output, errors, folder_fd, parent, fence, terminal)
+    });
+    let child = match child_result {
+        Ok(child) => child,
+        Err(error) => return Err(format!("fork: {error}")),
+    };
+    drop(report_writer);
+    wait_report(child, report_reader, path)
+}
+
 /// Starts a program with its output and errors in `output`, giving its number or why it didn't start. The caller
 /// has to wait for it with `linux::wait`.
 pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
@@ -513,22 +589,56 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
         Ok(file) => file,
         Err(error) => return Err(format!("open /dev/null: {error}")),
     };
-    let parent = std::process::id() as i32;
-    let report_fd = report_writer.as_raw_fd() as u32;
     let null_fd = null_file.as_raw_fd() as u32;
     let output_fd = output.as_raw_fd() as u32;
-    let folder_fd = folder_file.as_raw_fd() as u32;
-    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
-    let _ = linux::signal_as_usual(17);
-    let child_result = linux::start(|| {
-        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent, fence, None)
-    });
-    let child = match child_result {
-        Ok(child) => child,
-        Err(error) => return Err(format!("fork: {error}")),
+    fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        null_fd,
+        output_fd,
+        output_fd,
+        None,
+    )
+}
+
+/// Starts a program with these streams, which are descriptors of this process and stay open here, too. Gives its
+/// number, or why it didn't start. The caller has to wait for it with `linux::wait`.
+pub fn start_with(program: &Program, streams: &Streams) -> Result<i32, String> {
+    let (path, words, names, folder_file, report_reader, report_writer, ruleset) = prepare(program)?;
+    let input = match streams.input.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
     };
-    drop(report_writer);
-    wait_report(child, report_reader, &path)
+    let output = match streams.output.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
+    };
+    let errors = match streams.errors.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
+    };
+    let result = fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        input.as_raw_fd() as u32,
+        output.as_raw_fd() as u32,
+        errors.as_raw_fd() as u32,
+        None,
+    );
+    drop(input);
+    drop(output);
+    drop(errors);
+    result
 }
 
 /// Starts a program in the terminal whose number `terminal` is, whose other end this process holds unlocked. The
@@ -548,22 +658,21 @@ pub fn start_in_terminal(program: &Program, terminal: u32) -> Result<Started, St
         Ok(file) => file,
         Err(error) => return Err(format!("terminal {terminal_path}: {error}")),
     };
-    let parent = std::process::id() as i32;
-    let report_fd = report_writer.as_raw_fd() as u32;
     let terminal_fd = terminal_file.as_raw_fd() as u32;
-    let folder_fd = folder_file.as_raw_fd() as u32;
-    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
-    let _ = linux::signal_as_usual(17);
-    let child_result = linux::start(|| {
-        run_child(&words, &names, report_fd, terminal_fd, terminal_fd, folder_fd, parent, fence, Some(terminal_fd))
-    });
+    let child = fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        terminal_fd,
+        terminal_fd,
+        terminal_fd,
+        Some(terminal_fd),
+    )?;
     drop(terminal_file);
-    let child = match child_result {
-        Ok(child) => child,
-        Err(error) => return Err(format!("fork: {error}")),
-    };
-    drop(report_writer);
-    let child = wait_report(child, report_reader, &path)?;
     watched(child).map(|end| Started { number: child, end })
 }
 
@@ -651,12 +760,23 @@ fn failure_message(report: &[u8], path: &str) -> Option<String> {
     }
 }
 
+fn make_signals_usual() -> i32 {
+    // This runs in the new process, between the copy and the program, where nothing may be allocated:
+    // another thread may have been in the allocator at the moment of the copy, as `linux::start` says.
+    (1..=64u32)
+        .filter(|signal| *signal != 9 && *signal != 19)
+        .map(linux::signal_as_usual)
+        .find(|answer| *answer != 0)
+        .unwrap_or(0)
+}
+
 fn run_child(
     words: &linux::Words,
     names: &linux::Words,
     report: u32,
     input: u32,
     output: u32,
+    errors: u32,
     folder: u32,
     parent: i32,
     ruleset: Option<u32>,
@@ -677,12 +797,12 @@ fn run_child(
         },
         linux::die_with_parent(9),
         parent_failure(std::os::linux::getppid(), parent),
-        linux::signal_as_usual(13),
+        make_signals_usual(),
         linux::unblock_signals(),
         failure_of(std::os::linux::fchdir(folder)),
         failure_of(unsafe { std::os::linux::dup2(input, 0) }),
         failure_of(unsafe { std::os::linux::dup2(output, 1) }),
-        failure_of(unsafe { std::os::linux::dup2(output, 2) }),
+        failure_of(unsafe { std::os::linux::dup2(errors, 2) }),
         failure_of(std::os::linux::close_range_cloexec(3, 0xffff_ffff, 4)),
         fence_first,
         fence_second,
@@ -695,31 +815,156 @@ fn run_child(
     std::os::linux::exit_group(127);
 }
 
-/// Ends all children of this process with the signal 9 and waits for them, again and again until it has none that it can
-/// end. After `linux::adopt_orphans` that is all that this process has started and all that those have started, also what
-/// has a session or a group of its own: what a child leaves behind is a child of this process, and ends in the next round.
+/// Ends all children of this process with the signal 9, again and again until it has none that it can end. After
+/// `linux::adopt_orphans` that is all that this process has started and all that those have started, also what has a
+/// session or a group of its own: what a child leaves behind is a child of this process, and ends in the next round.
 /// Not for a process in which another thread waits for a child of its own.
 pub fn end_children() {
-    std::iter::repeat_with(end_each_child).take_while(|count| *count > 0).for_each(drop);
+    while hit_children(0) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
-/// Ends the children that this process has now, and says how many it reached.
-fn end_each_child() -> usize {
-    children().into_iter().filter(|child| linux::kill(*child, 9) == 0).map(linux::wait).count()
+/// One look at this process's children. It sends the signal 9 to every child whose end it hasn't taken, also the one
+/// with number `but`, takes the ends that are there but not that of `but`, as `take_ends(but)` does, and waits for none
+/// of them. It says whether it has reached one, or whether Linux had no room for now to look for them.
+pub fn hit_children(but: i32) -> bool {
+    let Some(children) = find_children() else {
+        return true;
+    };
+    children.into_iter().fold(false, |reached, child| {
+        if child == but {
+            reached | (linux::kill(child, 9) == 0)
+        } else {
+            let ended = linux::look(child).ok().flatten().is_some();
+            let killed = if ended { false } else { linux::kill(child, 9) == 0 };
+            reached | ended | killed
+        }
+    })
 }
 
-/// The numbers of this process's children.
-fn children() -> Vec<i32> {
+/// The numbers in one list of children, from what reading it gave, or nothing if Linux has no room for now to read it.
+/// The list of a thread that has ended meanwhile isn't there, and has nobody in it.
+pub fn children_in(read: Result<Vec<u8>, std::io::Error>) -> Option<Vec<i32>> {
+    match read {
+        Ok(bytes) => Some(
+            String::from_utf8_lossy(&bytes)
+                .split_whitespace()
+                .filter_map(|word| word.parse::<i32>().ok())
+                .collect(),
+        ),
+        Err(error) => {
+            if no_room(error_number(error)) {
+                None
+            } else {
+                Some(Vec::new())
+            }
+        }
+    }
+}
+
+fn find_children() -> Option<Vec<i32>> {
+    let all = match std::fs::read_dir("/proc/self/task") {
+        Ok(all) => all,
+        Err(error) => return children_in(Err(error)),
+    };
+    let lists: Option<Vec<Vec<i32>>> = all
+        .filter_map(|entry| entry.ok())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            children_in(std::fs::read(format!("/proc/self/task/{name}/children")))
+        })
+        .collect();
+    lists.map(|lists| lists.into_iter().flatten().collect())
+}
+
+/// Takes the ends of those of this process's children that have ended, but not that of the child with this number,
+/// whose end somebody else waits for. A program that isn't the only parent of its children needs this now and then:
+/// what has lost its parent becomes the child of the first process of a container, for example, and stays in /proc
+/// after its end until that is taken.
+pub fn take_ends(but: i32) {
+    for child in find_children().unwrap_or(Vec::new()) {
+        if child != but {
+            let _ = linux::look(child);
+        }
+    }
+}
+
+/// Whether an error's number means that Linux has no room for now to open or read something.
+pub fn no_room(error: i32) -> bool {
+    match error {
+        12 | 23 | 24 => true,
+        _ => false,
+    }
+}
+
+/// The positive error's number of an error of Linux.
+fn error_number(error: std::io::Error) -> i32 {
+    error.raw_os_error().unwrap_or(0)
+}
+
+/// Ends the process with this number if its environment has exactly `name`, and says whether it had it.
+fn end_if_marked(number: i32, name: &str) -> Result<bool, i32> {
+    let process = linux::open_process(number)?;
+    let contents = std::fs::read(format!("/proc/{number}/environ")).map_err(error_number)?;
+    let marked = contents.split(|byte| *byte == 0).any(|entry| entry == name.as_bytes());
+    if marked {
+        let _ = linux::signal_process(process.as_fd(), 9);
+    }
+    Ok(marked)
+}
+
+/// Whether this number is another process with the mark, or whether Linux had no room to look at it.
+fn look_at_number(number: i32, own: i32, name: &str) -> bool {
+    if number == own {
+        return false;
+    }
+    match end_if_marked(number, name) {
+        Ok(marked) => marked,
+        Err(error) => no_room(error),
+    }
+}
+
+/// One look through /proc. It ends every process that has this NAME=VALUE in its environment, but for the one with the
+/// number `own`, and says whether it has found one, or whether Linux had no room to look at something.
+pub fn look_marked(name: &str, own: i32) -> bool {
+    let mut found = false;
+    match std::fs::read_dir("/proc") {
+        Ok(all) => {
+            all.filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
+                .for_each(|number| {
+                    found = found | look_at_number(number, own, name);
+                });
+        }
+        Err(error) => {
+            found = found | no_room(error_number(error));
+        }
+    }
+    found
+}
+
+/// Calls `look` again and again, with 10 ms between two calls, and comes back once it has said false twice in a row.
+pub fn until_twice_false<F: FnMut() -> bool>(look: F) {
+    let mut look = look;
+    let mut previous = look();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let current = look();
+        if !current && !previous {
+            return;
+        }
+        previous = current;
+    }
+}
+
+/// Ends every process that has this NAME=VALUE in its environment with the signal 9, whoever has started it, and
+/// comes back when it has looked twice in a row and found none. Twice, since nobody can read a process's
+/// environment for a moment while it becomes another program. This process itself is left out, and so is one
+/// whose environment it may not read.
+pub fn end_marked(name: &str) {
     let own = std::os::linux::getpid() as i32;
-    let all = std::fs::read_dir("/proc").map(|all| {
-        let names = all.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string());
-        names.filter(|name| parent_of(name) == Some(own)).filter_map(|name| name.parse().ok()).collect()
-    });
-    all.unwrap_or(Vec::new())
-}
-
-fn parent_of(name: &str) -> Option<i32> {
-    std::fs::read(format!("/proc/{name}/stat")).ok().and_then(|stat| parent_in(&stat))
+    until_twice_false(|| look_marked(name, own));
 }
 
 /// The number of a process's parent, from what /proc/NUMBER/stat says of it: NUMBER (NAME) STATE PARENT, and more. The

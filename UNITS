@@ -1,5 +1,5 @@
 # KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
-from rattle-std ba6d8f754a0bf6e12c1320c51ddb90c62cfedb9acc48f074a14efeca1e24fd29 linux process
+from rattle-std 40e9b1351fdca988b137555ec0263d66b000bdaddc4e483a8d62e6f3097efb7e linux process
 lib screen
 test t_screen screen
 

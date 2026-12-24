@@ -226,23 +226,26 @@ fn wait_gone(pid: i32) {
     assert!(process_gone(pid));
 }
 
-fn wait_empty_environ(pid: i32) {
+// The environment alone is empty in the middle of each exec, so wait for sleep itself.
+fn wait_sleeping(pid: i32) {
     let beginning = Instant::now();
-    let mut empty = false;
-    while !empty && beginning.elapsed().as_millis() < 60_000 {
-        match std::fs::read(format!("/proc/{pid}/environ")) {
+    let mut sleeping = false;
+    while !sleeping && beginning.elapsed().as_millis() < 60_000 {
+        match std::fs::read(format!("/proc/{pid}/cmdline")) {
             Ok(bytes) => {
-                if bytes.is_empty() {
-                    empty = true;
+                if bytes == b"/bin/sleep\01000\0" {
+                    sleeping = true;
                 }
             }
             Err(_) => {}
         }
-        if !empty {
+        if !sleeping {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    assert!(empty);
+    assert!(sleeping);
+    assert!(std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default() == b"/bin/sleep\01000\0");
+    assert!(std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default().is_empty());
 }
 
 fn wait_file_text(path: &str) -> String {
@@ -1475,7 +1478,7 @@ fn close_leaves_an_unmarked_process_outside_the_group() {
         assert!(numbers.len() >= 3);
         let child = numbers.get(1).copied().unwrap_or(0);
         let empty = numbers.get(2).copied().unwrap_or(0);
-        wait_empty_environ(empty);
+        wait_sleeping(empty);
         term.close(500);
         assert!(!process_gone(child));
         assert!(!process_gone(empty));
