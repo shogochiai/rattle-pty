@@ -7,5 +7,5 @@ pub use terminal::{
     alone, any_running, child_names, environment_has_mark, exec_looks, finish_end, finish_ended, first_failure,
     group_signaled_by_close, group_in, group_is_owned, has_memory, is_marked_target, nap_millisecond, number_parts,
     program_for_terminal, read_answer, session_mark, start_opened, sweep_continues, sweep_delay_millis, sweep_limit,
-    sweep_targets, with_mark, Terminal,
+    sweep_targets, take_what_is_there, with_mark, Terminal,
 };

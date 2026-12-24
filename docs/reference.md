@@ -377,9 +377,9 @@ Shown for the inputs of its tests: t_terminal::read_waits_for_what_the_program_w
 
 Writing goes on until all is written
 
-`write` goes on until all is written. A terminal takes only so much at a time, and a program whose own output isn't read doesn't read either. So when nothing is taken, `write` waits a moment for what the program writes, keeps it for the next `read`, and tries again. It gives up with an error when nothing was taken for `most_millis`, and when nobody has the terminal open any more.
+`write` goes on until all is written. A terminal takes only so much at a time, and a program whose own output isn't read doesn't read either. So when nothing is taken, `write` waits a moment for what the program writes, keeps it for the next `read`, and tries again. It gives up with an error when nothing was taken for `most_millis`, and when nobody has the terminal open any more. Before it writes anything, it takes what the program has written so far and keeps it for the next `read`. So if nobody has the terminal open any more, nothing of the text is written, also when the program wrote something before its end: Linux would take the text and give it back as an echo. A program may write without an end, so `write` looks at most 100 times before it begins.
 
-Shown for the inputs of its tests: t_terminal::written_text_is_echoed_and_read, t_terminal::raw_terminal_carries_a_megabyte_a_whole, t_terminal::cooked_terminal_drops_beyond_a_line, t_terminal::write_gives_up_when_nothing_is_taken, t_terminal::write_fails_when_nobody_has_the_terminal_open, t_terminal::write_fails_when_nobody_has_the_terminal_open_after_output, t_terminal::write_fails_when_the_program_closes_mid_write, t_terminal::write_fails_when_already_full_and_the_terminal_closes
+Shown for the inputs of its tests: t_terminal::written_text_is_echoed_and_read, t_terminal::raw_terminal_carries_a_megabyte_a_whole, t_terminal::cooked_terminal_drops_beyond_a_line, t_terminal::write_gives_up_when_nothing_is_taken, t_terminal::write_fails_when_nobody_has_the_terminal_open, t_terminal::write_fails_when_nobody_has_the_terminal_open_after_output, t_terminal::write_fails_when_the_program_closes_mid_write, t_terminal::write_fails_when_already_full_and_the_terminal_closes, t_terminal::write_begins_though_a_program_writes_without_an_end
 
 ### REQ_TERMINAL_ENDED
 

@@ -165,7 +165,11 @@ impl Terminal {
     pub fn write(&mut self, bytes: &[u8], most_millis: u64) -> Result<(), String> {
         let mut rest = bytes;
         let mut since_progress = Instant::now();
-        self.pump_ready()?;
+        take_what_is_there(|| {
+            let before = self.pending.len();
+            self.pump_ready()?;
+            Ok(self.pending.len() > before)
+        })?;
         while !rest.is_empty() {
             let answer = std::os::linux::write(self.master.as_raw_fd() as u32, rest);
             if answer > 0 {
@@ -264,6 +268,24 @@ impl Drop for Terminal {
             self.cleanup(0, false);
         }
     }
+}
+
+/// Calls `look` until it says that nothing is there for now, or gives an error, but at most 100 times.
+pub fn take_what_is_there(mut look: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
+    take_what_is_there_round(&mut look, 0)
+}
+
+fn take_what_is_there_round(
+    look: &mut impl FnMut() -> Result<bool, String>,
+    done: usize,
+) -> Result<(), String> {
+    if done >= 100 {
+        return Ok(());
+    }
+    if look()? {
+        return take_what_is_there_round(&mut *look, done.saturating_add(1));
+    }
+    Ok(())
 }
 
 /// How many milliseconds the search for processes with the mark waits before it looks again.
