@@ -19,7 +19,7 @@
 | `pastes` | The most times the prompt may be pasted again | `2` |
 | `reminders` | The most reminders sent after the prompt was taken | `3` |
 
-An empty text after `ready` or `dialog` is refused, as is an empty label after `choose` and an empty `last-word`, each with its line number; an empty `reminder` is allowed. The settings lines are read in the order they appear, and for a setting that is given more than once the last line counts.
+An empty text after `ready` or `dialog` is refused, as is an empty label after `choose` and an empty `last-word`, each with its line number; an empty `reminder` is allowed. The settings lines are read in the order they appear, and for a setting that is given more than once the last line counts, but for `ready` and `dialog`, whose lines all count.
 
 ## Programs
 
@@ -68,7 +68,7 @@ ready OpenCode Zen
 
 A dialog is named by a text that stands on no other screen of the program. "Press enter to continue" was on two dialogs of Codex. And Codex's "Update available!" stays on the normal screen as a notice: an answer to that would be typed into the prompt, and the program would never count as ready.
 
-In luci.conf the line is `role executor 86400 PATH/pty_agent SETTINGS {prompt} {answer} {folder}`. The next request but one adds that program. The seconds there have to be more than start-within and answer-within together, by 60 or more, because luci-box kills a role whose time is up with the signal 9, and then nobody learns why.
+In luci.conf the line is `role executor 86400 PATH/pty_agent SETTINGS {prompt} {answer} {folder}`. The seconds there have to be more than start-within and answer-within together, by 60 or more, because luci-box kills a role whose time is up with the signal 9, and then nobody learns why.
 
 With more than 120 columns OpenCode puts a side bar beside its text. The screen has 200 rows so that the end of an answer stays on it.
 
